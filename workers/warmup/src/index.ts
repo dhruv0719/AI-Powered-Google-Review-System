@@ -61,9 +61,16 @@ export async function pingBackendHealth(
   // Validate that the URL points to /health and NEVER /ready
   try {
     const parsed = new URL(url);
-    if (parsed.pathname === '/ready') {
-      console.error('[WarmupWorker] REJECTED: Warm-up ping to /ready is strictly prohibited.');
-      return { status: 'error', ok: false, message: 'Calling /ready is prohibited' };
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.pathname !== '/health'
+    ) {
+      console.error('[WarmupWorker] REJECTED: Only HTTPS /health is permitted; /ready or other paths are prohibited.');
+      return {
+        status: 'error',
+        ok: false,
+        message: 'Calling non-health or non-HTTPS endpoints is prohibited. Only HTTPS /health is permitted',
+      };
     }
   } catch {
     console.error('[WarmupWorker] Invalid BACKEND_HEALTH_URL:', url);

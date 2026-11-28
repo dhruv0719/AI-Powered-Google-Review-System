@@ -9,4 +9,4 @@ crons = ["*/6 4-15 * * *"]
 
 [vars]
 # Configurable Render backend health URL. NEVER point this to /ready.
-BACKEND_HEALTH_URL = "https://ai-powered-google-review-backend.onrender.com/health"
+BACKEND_HEALTH_URL = "https://google-review-staging-api.onrender.com/health"
