@@ -116,6 +116,50 @@ describe('QRScanLanding cold-start and resilience tests', () => {
     expect(callCount).toBe(2);
   });
 
+  it('3b. manual retry does not abort in-flight request when user clicks retry connection now', async () => {
+    let call1Signal: AbortSignal | undefined;
+    let callCount = 0;
+
+    vi.spyOn(publicApi, 'resolvePublicCampaign').mockImplementation(async (_code, options) => {
+      callCount++;
+      if (callCount === 1) {
+        call1Signal = options?.signal;
+        if (options?.onProgress) {
+          options.onProgress({
+            attempt: 2,
+            maxAttempts: 8,
+            delayMs: 4000,
+            isColdStart: true,
+          });
+        }
+        return new Promise(() => {}); // Remains in flight
+      }
+      return mockCampaign;
+    });
+
+    render(
+      <MemoryRouter initialEntries={['/qr/q_manualRetryNoAbort']}>
+        <Routes>
+          <Route path="/qr/:code" element={<QRScanLanding />} />
+        </Routes>
+      </MemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('cold-start-retry-now')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('cold-start-retry-now'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('business-name')).toHaveTextContent('Apex Car Care');
+    });
+
+    expect(callCount).toBe(2);
+    // Crucially: Call 1 signal was NOT aborted by the manual retry click!
+    expect(call1Signal?.aborted).toBe(false);
+  });
+
   it('4. should render customer-safe error without cold-start UI on 404 CAMPAIGN_NOT_FOUND', async () => {
     vi.spyOn(publicApi, 'resolvePublicCampaign').mockRejectedValue(
       new PublicApiError('Invalid or expired QR code', 404, 'CAMPAIGN_NOT_FOUND')

@@ -129,6 +129,62 @@ describe('publicApi service', () => {
       expect(call[1]?.body).toBeUndefined();
       expect(result).toEqual(mockResponse);
     });
+
+    it('should retry on transient 502/503/504 errors and succeed when backend responds with 200', async () => {
+      const mockResponse = {
+        expiresAt: new Date().toISOString(),
+      };
+
+      let calls = 0;
+      globalThis.fetch = vi.fn().mockImplementation(async () => {
+        calls++;
+        if (calls === 1) {
+          return {
+            ok: false,
+            status: 502,
+            json: async () => ({ error: { message: 'Bad Gateway' } }),
+          } as Response;
+        }
+        return {
+          ok: true,
+          json: async () => mockResponse,
+        } as Response;
+      });
+
+      const result = await publicApi.createPublicSession('q_campaignCode12345678', {
+        retryDelays: [5],
+      });
+
+      expect(calls).toBe(2);
+      expect(result).toEqual(mockResponse);
+    });
+
+    it('should NOT retry createPublicSession on non-transient 400 or 404 errors', async () => {
+      let calls = 0;
+      globalThis.fetch = vi.fn().mockImplementation(async () => {
+        calls++;
+        return {
+          ok: false,
+          status: 404,
+          json: async () => ({ error: { code: 'CAMPAIGN_NOT_FOUND', message: 'Not found' } }),
+        } as Response;
+      });
+
+      await expect(
+        publicApi.createPublicSession('q_invalidCode', { retryDelays: [5, 5] })
+      ).rejects.toThrow(PublicApiError);
+
+      expect(calls).toBe(1); // Exact single call
+    });
+
+    it('should respect abort signal during session retry', async () => {
+      const controller = new AbortController();
+      controller.abort();
+
+      await expect(
+        publicApi.createPublicSession('q_code', { signal: controller.signal })
+      ).rejects.toThrow();
+    });
   });
 
   describe('submitPublicFeedback', () => {
@@ -436,6 +492,63 @@ describe('publicApi service', () => {
       ).rejects.toThrow(PublicApiError);
 
       expect(calls).toBe(1); // Exact single call - no cold start retry
+    });
+
+    it('DEFAULT_COLD_START_DELAYS provides a bounded ~100-120s window with exponential backoff and capped delay', async () => {
+      const { DEFAULT_COLD_START_DELAYS } = await import('./publicApi.js');
+      const totalDelay = DEFAULT_COLD_START_DELAYS.reduce((sum, d) => sum + d, 0);
+
+      expect(totalDelay).toBeGreaterThanOrEqual(100_000); // >= 100s
+      expect(totalDelay).toBeLessThanOrEqual(120_000);    // <= 120s
+      expect(DEFAULT_COLD_START_DELAYS.length).toBe(7);  // 7 intervals -> 8 total attempts
+      expect(Math.max(...DEFAULT_COLD_START_DELAYS)).toBeLessThanOrEqual(25_000); // Capped maximum delay
+    });
+
+    it('should retry across consecutive 502/503/504 errors before succeeding on 4th attempt', async () => {
+      const mockDTO = {
+        tenant: { displayName: 'Cold Start Cafe', brandColor: '#2563EB' },
+        location: {
+          name: 'Main Cafe',
+          address: '456 Wake Street',
+          city: 'Bangalore',
+          googleReviewUrl: 'https://g.page/r/coldstart/review',
+        },
+        services: [],
+      };
+
+      let calls = 0;
+      globalThis.fetch = vi.fn().mockImplementation(async () => {
+        calls++;
+        if (calls === 1) return { ok: false, status: 502, json: async () => ({}) } as Response;
+        if (calls === 2) return { ok: false, status: 503, json: async () => ({}) } as Response;
+        if (calls === 3) return { ok: false, status: 504, json: async () => ({}) } as Response;
+        return { ok: true, json: async () => mockDTO } as Response;
+      });
+
+      const result = await publicApi.resolvePublicCampaign('q_consecutive', {
+        retryDelays: [5, 5, 5],
+      });
+
+      expect(calls).toBe(4);
+      expect(result).toEqual(mockDTO);
+    });
+
+    it('should abort cleanly when AbortSignal is cancelled during backoff', async () => {
+      const controller = new AbortController();
+
+      globalThis.fetch = vi.fn().mockImplementation(async () => {
+        return { ok: false, status: 502, json: async () => ({}) } as Response;
+      });
+
+      const promise = publicApi.resolvePublicCampaign('q_abortTest', {
+        retryDelays: [1000],
+        signal: controller.signal,
+        onProgress: () => {
+          controller.abort();
+        },
+      });
+
+      await expect(promise).rejects.toThrow();
     });
   });
 });

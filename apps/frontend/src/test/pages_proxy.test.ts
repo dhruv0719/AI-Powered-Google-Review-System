@@ -19,6 +19,25 @@ describe('Cloudflare Pages API Proxy Implementation (Phase 8.4.3)', () => {
     vi.restoreAllMocks();
   });
 
+  const defaultProxyEnv: PagesEnv = {
+    BACKEND_URL: 'https://staging-backend.onrender.com',
+  };
+
+  function createMockContext(
+    request: Request,
+    env: PagesEnv = defaultProxyEnv
+  ): EventContext<PagesEnv> {
+    return {
+      request,
+      env,
+      functionPath: '/api',
+      waitUntil: vi.fn(),
+      next: vi.fn(),
+      params: {},
+      data: {},
+    };
+  }
+
   describe('1. BACKEND_URL Environment Validation (validateBackendUrl)', () => {
     it('accepts valid pure HTTPS origins', () => {
       const validUrls = [
@@ -982,6 +1001,79 @@ describe('Cloudflare Pages API Proxy Implementation (Phase 8.4.3)', () => {
         const forwardedHeaders = new Headers(capturedInit?.headers);
         expect(forwardedHeaders.get('x-forwarded-client-ip')).toBe('198.51.100.5');
         expect(forwardedHeaders.get('x-proxy-secret')).toBeNull();
+      });
+    });
+
+    describe('Upstream HTTP Errors vs Network Exceptions Distinction', () => {
+      it('preserves upstream 502/503/504 status and body with X-Proxy-Source: upstream', async () => {
+        const upstreamStatuses = [502, 503, 504];
+
+        for (const status of upstreamStatuses) {
+          const upstreamPayload = {
+            error: {
+              code: 'RENDER_ROUTER_UNAVAILABLE',
+              message: `Upstream rendered HTTP ${status}`,
+            },
+          };
+
+          globalThis.fetch = vi.fn().mockResolvedValue(
+            new Response(JSON.stringify(upstreamPayload), {
+              status,
+              headers: { 'content-type': 'application/json' },
+            })
+          );
+
+          const clientReq = new Request('https://my-saas.pages.dev/api/v1/public/qr/camp_123', {
+            method: 'GET',
+          });
+
+          const context = createMockContext(clientReq);
+          const res = await onRequest(context);
+
+          expect(res.status).toBe(status);
+          expect(res.headers.get('x-proxy-source')).toBe('upstream');
+          expect(res.headers.get('x-proxy-error')).toBeNull();
+
+          const body = await res.json();
+          expect(body).toEqual(upstreamPayload);
+        }
+      });
+
+      it('distinguishes network failure exceptions with X-Proxy-Error: network_failure and status 502', async () => {
+        globalThis.fetch = vi.fn().mockRejectedValue(new TypeError('Connection reset by peer'));
+
+        const clientReq = new Request('https://my-saas.pages.dev/api/v1/public/qr/camp_123', {
+          method: 'GET',
+        });
+
+        const context = createMockContext(clientReq);
+        const res = await onRequest(context);
+
+        expect(res.status).toBe(502);
+        expect(res.headers.get('x-proxy-source')).toBe('cloudflare_pages_proxy');
+        expect(res.headers.get('x-proxy-error')).toBe('network_failure');
+
+        const body = await res.json();
+        expect(body.error.code).toBe('SERVICE_UNAVAILABLE');
+      });
+
+      it('distinguishes timeout abort exceptions with X-Proxy-Error: gateway_timeout and status 504', async () => {
+        const abortError = new DOMException('The operation was aborted', 'AbortError');
+        globalThis.fetch = vi.fn().mockRejectedValue(abortError);
+
+        const clientReq = new Request('https://my-saas.pages.dev/api/v1/public/qr/camp_123', {
+          method: 'GET',
+        });
+
+        const context = createMockContext(clientReq);
+        const res = await onRequest(context);
+
+        expect(res.status).toBe(504);
+        expect(res.headers.get('x-proxy-source')).toBe('cloudflare_pages_proxy');
+        expect(res.headers.get('x-proxy-error')).toBe('gateway_timeout');
+
+        const body = await res.json();
+        expect(body.error.code).toBe('SERVICE_UNAVAILABLE');
       });
     });
   });

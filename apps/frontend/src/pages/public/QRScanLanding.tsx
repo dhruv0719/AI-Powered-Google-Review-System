@@ -94,22 +94,25 @@ export function QRScanLanding({ code: propCode }: QRScanLandingProps) {
   }>({
     isColdStart: false,
     attempt: 1,
-    maxAttempts: 6,
+    maxAttempts: 8,
   });
 
   // Guards against race conditions and overlapping requests
   const requestIdRef = useRef(0);
   const abortControllerRef = useRef<AbortController | null>(null);
 
-  const loadCampaign = useCallback(async () => {
+  const loadCampaign = useCallback(async (abortPreviousParam: boolean | unknown = true) => {
+    const abortPrevious = typeof abortPreviousParam === 'boolean' ? abortPreviousParam : true;
+
     if (!code) {
       setLoading(false);
       setError('This review link is invalid, expired, or inactive.');
       return;
     }
 
-    // Cancel any previous pending resolution attempt
-    if (abortControllerRef.current) {
+    // Cancel previous resolution attempt when instructed (code change, unmount),
+    // but preserve useful in-flight requests during manual retries.
+    if (abortPrevious && abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
     const abortController = new AbortController();
@@ -118,7 +121,7 @@ export function QRScanLanding({ code: propCode }: QRScanLandingProps) {
     const currentRequestId = ++requestIdRef.current;
     setLoading(true);
     setError(null);
-    setColdStartState({ isColdStart: false, attempt: 1, maxAttempts: 6 });
+    setColdStartState({ isColdStart: false, attempt: 1, maxAttempts: 8 });
 
     try {
       const res = await publicApi.resolvePublicCampaign(code, {
@@ -240,7 +243,7 @@ export function QRScanLanding({ code: propCode }: QRScanLandingProps) {
               type="button"
               data-testid="cold-start-retry-now"
               className="touch-press"
-              onClick={loadCampaign}
+              onClick={() => loadCampaign(false)}
               style={{
                 minHeight: '44px',
                 minWidth: '140px',

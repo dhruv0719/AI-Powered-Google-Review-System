@@ -53,8 +53,16 @@ const HOP_BY_HOP_HEADERS = new Set([
 export function createErrorResponse(
   status: number,
   code: string,
-  message: string
+  message: string,
+  customHeaders?: Record<string, string>
 ): Response {
+  const headers = new Headers({
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store, private',
+    Pragma: 'no-cache',
+    ...(customHeaders || {}),
+  });
+
   return new Response(
     JSON.stringify({
       error: {
@@ -64,11 +72,7 @@ export function createErrorResponse(
     }),
     {
       status,
-      headers: {
-        'Content-Type': 'application/json; charset=utf-8',
-        'Cache-Control': 'no-store, private',
-        Pragma: 'no-cache',
-      },
+      headers,
     }
   );
 }
@@ -362,11 +366,17 @@ export const onRequest: PagesFunction<PagesEnv> = async (context) => {
   let upstreamResponse: Response;
   try {
     upstreamResponse = await fetch(targetUrl.toString(), fetchInit);
-  } catch {
+  } catch (err: unknown) {
+    const isAbort = err instanceof DOMException && err.name === 'AbortError';
+    const errorType = isAbort ? 'gateway_timeout' : 'network_failure';
     return createErrorResponse(
-      502,
+      isAbort ? 504 : 502,
       'SERVICE_UNAVAILABLE',
-      'The upstream service is currently unavailable. Please try again later.'
+      'The upstream service is currently unavailable. Please try again later.',
+      {
+        'X-Proxy-Error': errorType,
+        'X-Proxy-Source': 'cloudflare_pages_proxy',
+      }
     );
   }
 
@@ -377,10 +387,12 @@ export const onRequest: PagesFunction<PagesEnv> = async (context) => {
     upstreamResponse.status === 304;
 
   const responseBody = isNullBodyStatus ? null : upstreamResponse.body;
+  const forwardedHeaders = filterResponseHeaders(upstreamResponse.headers);
+  forwardedHeaders.set('X-Proxy-Source', 'upstream');
 
   return new Response(responseBody, {
     status: upstreamResponse.status,
     statusText: upstreamResponse.statusText,
-    headers: filterResponseHeaders(upstreamResponse.headers),
+    headers: forwardedHeaders,
   });
 };

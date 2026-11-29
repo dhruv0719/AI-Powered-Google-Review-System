@@ -36,10 +36,17 @@ export interface ResolveCampaignOptions {
 }
 
 /**
- * Standard cold-start backoff schedule covering Render's ~60-75s boot time.
- * Total retry delay: 4s + 8s + 15s + 20s + 25s = 72 seconds across 6 total attempts.
+ * Exponential backoff schedule with capped maximum delay covering Render Free cold-start spin-up (~60-90s).
+ * Total retry delay budget: 3s + 6s + 12s + 18s + 22s + 24s + 25s = 110 seconds across 8 total attempts.
  */
-export const DEFAULT_COLD_START_DELAYS = [4000, 8000, 15000, 20000, 25000];
+export const DEFAULT_COLD_START_DELAYS = [3000, 6000, 12000, 18000, 22000, 24000, 25000];
+
+export interface CreateSessionOptions {
+  signal?: AbortSignal;
+  retryDelays?: number[];
+}
+
+export const DEFAULT_SESSION_RETRY_DELAYS = [1000, 2000, 4000];
 
 /**
  * Determines whether an error is a transient upstream network or gateway failure
@@ -145,6 +152,57 @@ async function resolvePublicCampaignWithRetry(
   throw new PublicApiError('Review service is currently unavailable. Please try again.', 503);
 }
 
+async function createPublicSessionWithRetry(
+  code: string,
+  options?: CreateSessionOptions
+): Promise<PublicSessionResponseDTO> {
+  const delays = options?.retryDelays ?? DEFAULT_SESSION_RETRY_DELAYS;
+  const maxAttempts = delays.length + 1;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (options?.signal?.aborted) {
+      throw new DOMException('The operation was aborted.', 'AbortError');
+    }
+
+    try {
+      const result = await publicRequest<PublicSessionResponseDTO>(
+        `/public/qr/${encodeURIComponent(code)}/sessions`,
+        {
+          method: 'POST',
+          signal: options?.signal,
+        }
+      );
+      return result;
+    } catch (err: unknown) {
+      if (options?.signal?.aborted) {
+        throw err;
+      }
+
+      const isColdStart = isTransientColdStartError(err);
+      const hasMoreAttempts = attempt < maxAttempts;
+
+      if (!isColdStart || !hasMoreAttempts) {
+        throw err;
+      }
+
+      const baseDelay = delays[attempt - 1] ?? 1000;
+      await new Promise<void>((resolve, reject) => {
+        const timeout = setTimeout(resolve, baseDelay);
+        if (options?.signal) {
+          const abortHandler = () => {
+            clearTimeout(timeout);
+            options.signal?.removeEventListener('abort', abortHandler);
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+          };
+          options.signal.addEventListener('abort', abortHandler, { once: true });
+        }
+      });
+    }
+  }
+
+  throw new PublicApiError('Review session service is currently unavailable. Please try again.', 503);
+}
+
 export const publicApi = {
   resolvePublicCampaign: (
     code: string,
@@ -152,10 +210,11 @@ export const publicApi = {
   ): Promise<PublicQRResolutionDTO> =>
     resolvePublicCampaignWithRetry(code, options),
 
-  createPublicSession: (code: string): Promise<PublicSessionResponseDTO> =>
-    publicRequest<PublicSessionResponseDTO>(`/public/qr/${encodeURIComponent(code)}/sessions`, {
-      method: 'POST',
-    }),
+  createPublicSession: (
+    code: string,
+    options?: CreateSessionOptions
+  ): Promise<PublicSessionResponseDTO> =>
+    createPublicSessionWithRetry(code, options),
 
   submitPublicFeedback: (
     code: string,
