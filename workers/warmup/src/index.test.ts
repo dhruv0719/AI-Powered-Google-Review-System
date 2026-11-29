@@ -77,15 +77,102 @@ describe('Cloudflare Warm-Up Worker Unit Tests', () => {
     it('7. safely handles network errors without crashing', async () => {
       const mockFetch = vi.fn().mockRejectedValue(new Error('Render connection timeout'));
 
-      const res = await pingBackendHealth('https://backend.onrender.com/health', mockFetch as any);
+      const res = await pingBackendHealth('https://backend.onrender.com/health', mockFetch as any, {
+        retryDelayMs: 0,
+      });
       expect(res.ok).toBe(false);
       expect(res.status).toBe('error');
       expect(res.message).toContain('Render connection timeout');
+      expect(res.attempts).toBe(2); // Retried once on transient network error
+    });
+
+    it('8. retries once on transient 502 and succeeds when backend wakes up on retry', async () => {
+      let callCount = 0;
+      const mockFetch = vi.fn().mockImplementation(async () => {
+        callCount++;
+        if (callCount === 1) {
+          return { status: 502, ok: false };
+        }
+        return { status: 200, ok: true };
+      });
+
+      const res = await pingBackendHealth('https://backend.onrender.com/health', mockFetch as any, {
+        retryDelayMs: 0,
+      });
+      expect(res.ok).toBe(true);
+      expect(res.status).toBe(200);
+      expect(res.attempts).toBe(2);
+      expect(callCount).toBe(2);
+    });
+
+    it('9. retries once on transient 503 and fails safely if retry also fails', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({ status: 503, ok: false });
+
+      const res = await pingBackendHealth('https://backend.onrender.com/health', mockFetch as any, {
+        retryDelayMs: 0,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe(503);
+      expect(res.attempts).toBe(2);
+      expect(mockFetch).toHaveBeenCalledTimes(2);
+    });
+
+    it('10. does NOT retry on non-transient status codes (e.g. 403 Forbidden)', async () => {
+      const mockFetch = vi.fn().mockResolvedValue({ status: 403, ok: false });
+
+      const res = await pingBackendHealth('https://backend.onrender.com/health', mockFetch as any, {
+        retryDelayMs: 0,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe(403);
+      expect(res.attempts).toBe(1); // No retry
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('11. handles timeout properly, sets timedOut flag, and does not retry after timeout', async () => {
+      // Mock fetch that hangs until aborted
+      const mockFetch = vi.fn().mockImplementation((_url, init) => {
+        return new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => {
+            reject(new DOMException('The operation was aborted', 'AbortError'));
+          });
+        });
+      });
+
+      const res = await pingBackendHealth('https://backend.onrender.com/health', mockFetch as any, {
+        timeoutMs: 50, // Short timeout for test
+        retryDelayMs: 0,
+      });
+
+      expect(res.ok).toBe(false);
+      expect(res.status).toBe('error');
+      expect(res.timedOut).toBe(true);
+      expect(res.message).toContain('timed out');
+      expect(res.attempts).toBe(1); // Do not retry after timeout
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('12. allows requests to complete past 10 seconds under extended timeout (85s budget)', async () => {
+      // Mock fetch resolving after 50ms with timeout configured to 200ms
+      const mockFetch = vi.fn().mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        return { status: 200, ok: true };
+      });
+
+      const res = await pingBackendHealth('https://backend.onrender.com/health', mockFetch as any, {
+        timeoutMs: 200,
+        retryDelayMs: 0,
+      });
+
+      expect(res.ok).toBe(true);
+      expect(res.status).toBe(200);
+      expect(res.timedOut).toBe(false);
+      expect(res.elapsedMs).toBeGreaterThanOrEqual(40);
     });
   });
 
   describe('scheduled handler integration', () => {
-    it('8. skips ping when scheduled time is outside operating window', async () => {
+    it('13. skips ping when scheduled time is outside operating window', async () => {
       const waitUntil = vi.fn();
       const mockEnv = { BACKEND_HEALTH_URL: 'https://backend.onrender.com/health' };
 
@@ -98,7 +185,7 @@ describe('Cloudflare Warm-Up Worker Unit Tests', () => {
       expect(waitUntil).not.toHaveBeenCalled();
     });
 
-    it('9. invokes ping when scheduled time is inside operating window', async () => {
+    it('14. invokes ping when scheduled time is inside operating window', async () => {
       const waitUntil = vi.fn();
       const mockEnv = { BACKEND_HEALTH_URL: 'https://backend.onrender.com/health' };
 

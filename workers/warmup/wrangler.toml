@@ -10,3 +10,17 @@ crons = ["*/6 4-15 * * *"]
 [vars]
 # Configurable Render backend health URL. NEVER point this to /ready.
 BACKEND_HEALTH_URL = "https://google-review-staging-api.onrender.com/health"
+
+[observability.logs]
+enabled = true
+head_sampling_rate = 1
+invocation_logs = true
+persist = true
+
+[observability.traces]
+enabled = false
+head_sampling_rate = 1
+persist = true
+
+[observability.issue_detection]
+enabled = false

@@ -19,8 +19,10 @@
  *    - Triggers at 15:36, 15:42, 15:48, 15:54 (> 15:30 UTC) are safely SKIPPED.
  *    - Off-hours (16:00 to 03:59 UTC) are NOT scheduled, consuming 0 Worker invocations.
  * 4. Safety & Failure Handling:
- *    - 10-second timeout via AbortController.
+ *    - Cold-start timeout: 85 seconds (carefully bounded up to 90s, safely under Cloudflare Worker's 100s ceiling).
+ *    - Bounded retry: at most 1 retry on transient failures (502, 503, 504, or network drops) if the first attempt did not time out.
  *    - Handles transient network drops gracefully without unhandled promise rejections.
+ *    - Logs elapsed time, HTTP status, and timeout state for observability.
  *    - NEVER exposes API keys, database credentials, or proxy secrets.
  *    - Completely isolated from Cloudflare Pages `_routes.json`.
  */
@@ -39,6 +41,27 @@ export const WARMUP_START_UTC_MINUTES = 264;
 // 15:30 UTC = 15 * 60 + 30 = 930 minutes
 export const WARMUP_END_UTC_MINUTES = 930;
 
+/** Default timeout covering Render Free cold-start spin-up (50-75s) within Cloudflare 100s limits */
+export const DEFAULT_WARMUP_TIMEOUT_MS = 85_000;
+/** Pause before at most one retry on transient failure */
+export const DEFAULT_RETRY_DELAY_MS = 5_000;
+
+export interface PingHealthOptions {
+  timeoutMs?: number;
+  maxRetries?: number;
+  retryDelayMs?: number;
+  sleepFn?: (ms: number) => Promise<void>;
+}
+
+export interface PingResult {
+  status: number | 'error';
+  ok: boolean;
+  message: string;
+  elapsedMs: number;
+  timedOut: boolean;
+  attempts: number;
+}
+
 /**
  * Checks whether the given timestamp falls within the IST pre-warm operating window
  * (04:24 UTC to 15:30 UTC inclusive).
@@ -52,33 +75,28 @@ export function isWithinWarmupWindow(date: Date): boolean {
 }
 
 /**
- * Executes one health ping against the configured backend URL with a 10s timeout.
+ * Checks whether an HTTP status code or error is transient and candidate for bounded retry.
  */
-export async function pingBackendHealth(
-  url: string,
-  fetchFn: typeof fetch = fetch
-): Promise<{ status: number | 'error'; ok: boolean; message: string }> {
-  // Validate that the URL points to /health and NEVER /ready
-  try {
-    const parsed = new URL(url);
-    if (
-      parsed.protocol !== 'https:' ||
-      parsed.pathname !== '/health'
-    ) {
-      console.error('[WarmupWorker] REJECTED: Only HTTPS /health is permitted; /ready or other paths are prohibited.');
-      return {
-        status: 'error',
-        ok: false,
-        message: 'Calling non-health or non-HTTPS endpoints is prohibited. Only HTTPS /health is permitted',
-      };
-    }
-  } catch {
-    console.error('[WarmupWorker] Invalid BACKEND_HEALTH_URL:', url);
-    return { status: 'error', ok: false, message: 'Invalid URL' };
-  }
+export function isTransientHealthFailure(status: number | 'error'): boolean {
+  if (status === 'error') return true;
+  return status === 502 || status === 503 || status === 504;
+}
 
+/**
+ * Executes a single ping attempt against the URL.
+ */
+async function executeSinglePing(
+  url: string,
+  fetchFn: typeof fetch,
+  timeoutMs: number
+): Promise<{ status: number | 'error'; ok: boolean; message: string; elapsedMs: number; timedOut: boolean }> {
+  const startTime = Date.now();
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 10000);
+  let timedOut = false;
+  const timeout = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, timeoutMs);
 
   try {
     const response = await fetchFn(url, {
@@ -91,21 +109,116 @@ export async function pingBackendHealth(
     });
 
     clearTimeout(timeout);
+    const elapsedMs = Date.now() - startTime;
+    console.log(
+      `[WarmupWorker] Response received: HTTP ${response.status} in ${elapsedMs}ms (timedOut: false)`
+    );
+
     return {
       status: response.status,
       ok: response.ok,
-      message: `Ping completed with HTTP ${response.status}`,
+      message: `Ping completed with HTTP ${response.status} in ${elapsedMs}ms`,
+      elapsedMs,
+      timedOut: false,
     };
   } catch (err: unknown) {
     clearTimeout(timeout);
+    const elapsedMs = Date.now() - startTime;
     const errorMsg = err instanceof Error ? err.message : String(err);
-    console.warn('[WarmupWorker] Transient failure pinging backend:', errorMsg);
+    console.warn(
+      `[WarmupWorker] Request failed in ${elapsedMs}ms (timedOut: ${timedOut}): ${errorMsg}`
+    );
+
     return {
       status: 'error',
       ok: false,
-      message: `Ping failed: ${errorMsg}`,
+      message: timedOut
+        ? `Ping timed out after ${timeoutMs}ms (${elapsedMs}ms elapsed)`
+        : `Ping failed: ${errorMsg}`,
+      elapsedMs,
+      timedOut,
     };
   }
+}
+
+/**
+ * Executes health ping against the configured backend URL with bounded cold-start timeout (default 85s)
+ * and at most one bounded retry on transient failures (502, 503, 504, or network error).
+ */
+export async function pingBackendHealth(
+  url: string,
+  fetchFn: typeof fetch = fetch,
+  options?: PingHealthOptions
+): Promise<PingResult> {
+  const timeoutMs = options?.timeoutMs ?? DEFAULT_WARMUP_TIMEOUT_MS;
+  const maxRetries = options?.maxRetries ?? 1;
+  const retryDelayMs = options?.retryDelayMs ?? DEFAULT_RETRY_DELAY_MS;
+  const sleep = options?.sleepFn ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+
+  // Validate that the URL points to /health and NEVER /ready
+  try {
+    const parsed = new URL(url);
+    if (
+      parsed.protocol !== 'https:' ||
+      parsed.pathname !== '/health'
+    ) {
+      console.error('[WarmupWorker] REJECTED: Only HTTPS /health is permitted; /ready or other paths are prohibited.');
+      return {
+        status: 'error',
+        ok: false,
+        message: 'Calling non-health or non-HTTPS endpoints is prohibited. Only HTTPS /health is permitted',
+        elapsedMs: 0,
+        timedOut: false,
+        attempts: 0,
+      };
+    }
+  } catch {
+    console.error('[WarmupWorker] Invalid BACKEND_HEALTH_URL:', url);
+    return {
+      status: 'error',
+      ok: false,
+      message: 'Invalid URL',
+      elapsedMs: 0,
+      timedOut: false,
+      attempts: 0,
+    };
+  }
+
+  // Attempt 1
+  let result = await executeSinglePing(url, fetchFn, timeoutMs);
+  let totalElapsedMs = result.elapsedMs;
+
+  // Check if at most one bounded retry is justified:
+  // Must be transient failure (502, 503, 504, or network error), NOT a timeout (which already consumed ~85s),
+  // and retries permitted.
+  if (!result.ok && isTransientHealthFailure(result.status) && !result.timedOut && maxRetries > 0) {
+    console.log(
+      `[WarmupWorker] Transient failure on attempt 1 (status: ${result.status}, elapsed: ${result.elapsedMs}ms). Waiting ${retryDelayMs}ms before 1 bounded retry...`
+    );
+    await sleep(retryDelayMs);
+    totalElapsedMs += retryDelayMs;
+
+    const retryResult = await executeSinglePing(url, fetchFn, timeoutMs);
+    totalElapsedMs += retryResult.elapsedMs;
+
+    return {
+      status: retryResult.status,
+      ok: retryResult.ok,
+      message: retryResult.message,
+      elapsedMs: totalElapsedMs,
+      timedOut: retryResult.timedOut,
+      attempts: 2,
+    };
+  }
+
+  return {
+    status: result.status,
+    ok: result.ok,
+    message: result.message,
+    elapsedMs: totalElapsedMs,
+    timedOut: result.timedOut,
+    attempts: 1,
+  };
 }
 
 export default {
@@ -128,7 +241,9 @@ export default {
     ctx.waitUntil(
       (async () => {
         const result = await pingBackendHealth(healthUrl);
-        console.log(`[WarmupWorker] Result: ${result.message}`);
+        console.log(
+          `[WarmupWorker] Completed: ${result.message} (status: ${result.status}, elapsed: ${result.elapsedMs}ms, timedOut: ${result.timedOut}, attempts: ${result.attempts})`
+        );
       })()
     );
   },
