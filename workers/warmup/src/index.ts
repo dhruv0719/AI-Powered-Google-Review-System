@@ -36,10 +36,12 @@ export interface ScheduledEvent {
   scheduledTime: number;
 }
 
-// 04:24 UTC = 4 * 60 + 24 = 264 minutes
-export const WARMUP_START_UTC_MINUTES = 264;
-// 15:30 UTC = 15 * 60 + 30 = 930 minutes
-export const WARMUP_END_UTC_MINUTES = 930;
+/**
+ * 09:54 AM IST = 04:24 UTC (pre-warm)
+ * 10:00 PM IST = 16:30 UTC (business closing)
+ */
+export const WARMUP_START_UTC_MINUTES = 264; // 04:24 UTC
+export const WARMUP_END_UTC_MINUTES = 990;   // 16:30 UTC
 
 /** Default timeout covering Render Free cold-start spin-up (50-75s) within Cloudflare 100s limits */
 export const DEFAULT_WARMUP_TIMEOUT_MS = 85_000;
@@ -63,15 +65,18 @@ export interface PingResult {
 }
 
 /**
- * Checks whether the given timestamp falls within the IST pre-warm operating window
- * (04:24 UTC to 15:30 UTC inclusive).
+ * Checks whether the timestamp falls within the IST pre-warm
+ * and business operating window:
+ * 04:24 UTC (09:54 AM IST) through 16:30 UTC (10:00 PM IST).
  */
 export function isWithinWarmupWindow(date: Date): boolean {
-  const utcHours = date.getUTCHours();
-  const utcMinutes = date.getUTCMinutes();
-  const currentUtcMinutes = utcHours * 60 + utcMinutes;
+  const currentUtcMinutes =
+    date.getUTCHours() * 60 + date.getUTCMinutes();
 
-  return currentUtcMinutes >= WARMUP_START_UTC_MINUTES && currentUtcMinutes <= WARMUP_END_UTC_MINUTES;
+  return (
+    currentUtcMinutes >= WARMUP_START_UTC_MINUTES &&
+    currentUtcMinutes <= WARMUP_END_UTC_MINUTES
+  );
 }
 
 /**

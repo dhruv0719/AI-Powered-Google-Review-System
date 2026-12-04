@@ -2,10 +2,10 @@ name = "review-system-warmup"
 main = "src/index.ts"
 compatibility_date = "2024-11-11"
 
-# Cron trigger: Fires every 6 minutes between 04:00 and 15:59 UTC
-# Covers India Standard Time (UTC+5:30) operating window
+# Every 6 minutes, covering UTC hours 04 through 16.
+# Internal guard limits actual pings to 04:24–16:30 UTC.
 [triggers]
-crons = ["*/6 4-15 * * *"]
+crons = ["*/6 4-16 * * *"]
 
 [vars]
 # Configurable Render backend health URL. NEVER point this to /ready.
