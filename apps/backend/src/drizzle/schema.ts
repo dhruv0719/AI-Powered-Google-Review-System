@@ -367,3 +367,35 @@ export const tenantAiUsageMonthly = pgTable(
   ]
 );
 
+// 15. Tenant AI Quota Reservations (Durable Crash-Recoverable Pre-Provider Reservations)
+export const tenantAiQuotaReservations = pgTable(
+  'tenant_ai_quota_reservations',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    monthKey: varchar('month_key', { length: 7 }).notNull(),
+    sessionId: uuid('session_id').references(() => ephemeralSessions.id, { onDelete: 'set null' }),
+    status: varchar('status', { length: 20 }).notNull().default('active'),
+    expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+  },
+  (table) => [
+    index('idx_quota_res_tenant_month_active').on(
+      table.tenantId,
+      table.monthKey,
+      table.status,
+      table.expiresAt
+    ),
+    index('idx_quota_res_active_expires')
+      .on(table.expiresAt)
+      .where(sql`${table.status} = 'active'`),
+    check(
+      'check_quota_reservation_status',
+      sql`${table.status} IN ('active', 'consumed', 'released', 'expired')`
+    ),
+  ]
+);
+

@@ -43,6 +43,13 @@
       "when": 1796443574430,
       "tag": "0005_operator_managed_model",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796452008050,
+      "tag": "0006_ai_quota_reservations",
+      "breakpoints": true
     }
   ]
 }

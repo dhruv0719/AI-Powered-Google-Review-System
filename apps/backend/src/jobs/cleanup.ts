@@ -1,5 +1,6 @@
 import { sql, inArray } from 'drizzle-orm';
 import { ephemeralSessions, privateFeedback, privateFeedbackServices, sessions } from '../drizzle/schema.js';
+import { recoverExpiredQuotaReservations } from '../ai/session_guard.js';
 
 let startupTimer: NodeJS.Timeout | null = null;
 let cleanupIntervalTimer: NodeJS.Timeout | null = null;
@@ -16,9 +17,16 @@ export async function runCleanupNow(db: any): Promise<{
   deletedAuthSessions: number;
   purgedContacts: number;
   purgedFeedback: number;
+  recoveredReservations: number;
 }> {
   if (isRunning) {
-    return { deletedSessions: 0, deletedAuthSessions: 0, purgedContacts: 0, purgedFeedback: 0 };
+    return {
+      deletedSessions: 0,
+      deletedAuthSessions: 0,
+      purgedContacts: 0,
+      purgedFeedback: 0,
+      recoveredReservations: 0,
+    };
   }
 
   isRunning = true;
@@ -130,16 +138,26 @@ export async function runCleanupNow(db: any): Promise<{
       if (count < 500) break;
     }
 
+    // 5. Recover abandoned expired AI quota reservations idempotently
+    const recovery = await recoverExpiredQuotaReservations(db);
+
     return {
       deletedSessions,
       deletedAuthSessions,
       purgedContacts,
       purgedFeedback,
+      recoveredReservations: recovery.recoveredCount,
     };
   } catch (err) {
     // Log error without crashing process
     console.error('[CleanupJob] Error executing scheduled cleanup:', err);
-    return { deletedSessions: 0, deletedAuthSessions: 0, purgedContacts: 0, purgedFeedback: 0 };
+    return {
+      deletedSessions: 0,
+      deletedAuthSessions: 0,
+      purgedContacts: 0,
+      purgedFeedback: 0,
+      recoveredReservations: 0,
+    };
   } finally {
     isRunning = false;
   }

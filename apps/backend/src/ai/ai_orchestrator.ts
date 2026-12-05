@@ -24,13 +24,14 @@ import {
   checkSessionAndReplay,
   reserveSessionLease,
   releaseSessionLease,
+  reserveTenantMonthlySlot,
+  releaseTenantMonthlySlot,
   settleDraftGeneration,
   getCurrentMonthKey,
   incrementTenantUsageCounter,
   FeatureDisabledError,
   AiValidationError,
   OutputGuardrailError,
-  QuotaExceededError,
 } from './session_guard.js';
 import { AiProviderUnavailableError } from './types.js';
 
@@ -38,6 +39,8 @@ export interface AiOrchestratorOptions {
   provider?: AiProvider;
   timeoutMs?: number;
   budgetGuard?: AiBudgetGuard;
+  now?: Date;
+  reservationTtlSeconds?: number;
 }
 
 export class AiOrchestrator {
@@ -103,7 +106,8 @@ export class AiOrchestrator {
     // 3. Language canonicalization
     const canonicalLanguage = canonicalizeLanguage(input.language);
 
-    // 4. Compute deterministic payload fingerprint
+    // 4. Compute deterministic payload fingerprint & pin UTC monthKey for atomic reservation/release
+    const reservedMonthKey = getCurrentMonthKey(options?.now ?? new Date());
     const payloadFingerprint = computePayloadFingerprint({
       feedback: input.feedback,
       rating: input.rating,
@@ -116,7 +120,8 @@ export class AiOrchestrator {
       db,
       sessionId,
       input.clientDraftId,
-      payloadFingerprint
+      payloadFingerprint,
+      reservedMonthKey
     );
 
     if (replayCheck.isReplay) {
@@ -222,7 +227,7 @@ export class AiOrchestrator {
         await incrementTenantUsageCounter(
           db,
           sessionContext.tenantId,
-          getCurrentMonthKey(),
+          reservedMonthKey,
           'insufficient_context'
         ).catch(() => {});
         return {
@@ -238,12 +243,24 @@ export class AiOrchestrator {
       sanitizedExperience = redactionResult.sanitizedText;
     }
 
-    // 8. Phase 1: Atomic Lease Reservation (30 seconds via clock_timestamp)
+    // 8. Phase 1: Atomic Lease Reservation (30s via clock_timestamp) & Durable Monthly Slot Reservation
     const lockToken = crypto.randomUUID();
     const reservation = await reserveSessionLease(db, sessionId, lockToken);
     const expectedQuota = reservation.generationsRemaining;
 
-    // 9. Provider Execution & Output Guardrails (Protected by lease)
+    let quotaReservationId: string;
+    try {
+      const slot = await reserveTenantMonthlySlot(db, sessionContext.tenantId, reservedMonthKey, {
+        sessionId,
+        ttlSeconds: options?.reservationTtlSeconds,
+      });
+      quotaReservationId = slot.reservationId;
+    } catch (reserveErr) {
+      await releaseSessionLease(db, sessionId, lockToken).catch(() => {});
+      throw reserveErr;
+    }
+
+    // 9. Provider Execution & Output Guardrails (Protected by lease + durable quota reservation)
     let draftText: string;
     const provider = options?.provider ?? this.defaultProvider;
     const budgetGuard = options?.budgetGuard ?? this.budgetGuard;
@@ -271,7 +288,8 @@ export class AiOrchestrator {
     const budgetCheck = budgetGuard.acquireBudget(estimatedTokens);
 
     if (!budgetCheck.allowed) {
-      // Free lease immediately so customer session quota is NOT consumed
+      // Free monthly reservation and session lease immediately so neither quota is consumed
+      await releaseTenantMonthlySlot(db, sessionContext.tenantId, quotaReservationId).catch(() => {});
       await releaseSessionLease(db, sessionId, lockToken).catch(() => {});
       throw new AiProviderUnavailableError(
         budgetCheck.reason || 'AI capacity temporarily exceeded. Please try again shortly.',
@@ -302,12 +320,13 @@ export class AiOrchestrator {
       }
 
       if (aiResult.status === 'insufficient_context' || !aiResult.draft) {
-        // Provider indicated insufficient context; release lease and return live quota
+        // Provider indicated insufficient context; release reserved monthly slot & session lease
+        await releaseTenantMonthlySlot(db, sessionContext.tenantId, quotaReservationId).catch(() => {});
         const liveQuota = await releaseSessionLease(db, sessionId, lockToken);
         await incrementTenantUsageCounter(
           db,
           sessionContext.tenantId,
-          getCurrentMonthKey(),
+          reservedMonthKey,
           'insufficient_context'
         ).catch(() => {});
         return {
@@ -329,7 +348,7 @@ export class AiOrchestrator {
         await incrementTenantUsageCounter(
           db,
           sessionContext.tenantId,
-          getCurrentMonthKey(),
+          reservedMonthKey,
           'guardrail_rejected'
         ).catch(() => {});
         throw new OutputGuardrailError(
@@ -340,7 +359,8 @@ export class AiOrchestrator {
 
       draftText = guardrailResult.draft;
     } catch (err) {
-      // Release lease with dual-predicate fencing upon failure, timeout, or guardrail rejection
+      // Release reserved monthly quota slot & session lease upon failure, timeout, or guardrail rejection
+      await releaseTenantMonthlySlot(db, sessionContext.tenantId, quotaReservationId).catch(() => {});
       await releaseSessionLease(db, sessionId, lockToken).catch(() => {});
       throw err;
     } finally {
@@ -348,7 +368,7 @@ export class AiOrchestrator {
       budgetGuard.releaseBudget(estimatedTokens, actualTokens);
     }
 
-    // 10. Phase 2: Atomic Settlement Transaction (Hierarchy T -> L -> C -> S)
+    // 10. Phase 2: Atomic Settlement Transaction (Hierarchy T -> L -> C -> S -> Quota Consume)
     try {
       const settlement = await settleDraftGeneration(db, {
         sessionId,
@@ -357,6 +377,8 @@ export class AiOrchestrator {
         campaignId: sessionContext.campaignId,
         lockToken,
         expectedQuota,
+        reservationId: quotaReservationId,
+        reservedMonthKey,
         clientDraftId: input.clientDraftId,
         payloadFingerprint,
         draftText,
@@ -369,16 +391,9 @@ export class AiOrchestrator {
         isReplay: false,
       };
     } catch (settleErr) {
-      // Release lease with dual-predicate fencing upon transaction abort
+      // Release reserved monthly slot & session lease upon settlement transaction abort
+      await releaseTenantMonthlySlot(db, sessionContext.tenantId, quotaReservationId).catch(() => {});
       await releaseSessionLease(db, sessionId, lockToken).catch(() => {});
-      if (settleErr instanceof QuotaExceededError) {
-        await incrementTenantUsageCounter(
-          db,
-          sessionContext.tenantId,
-          getCurrentMonthKey(),
-          'quota_blocked'
-        ).catch(() => {});
-      }
       throw settleErr;
     }
   }

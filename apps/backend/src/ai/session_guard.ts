@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { sql, eq } from 'drizzle-orm';
 import { AiAssistantConstants, ErrorCodes } from '@review-system/shared';
 import {
@@ -21,7 +22,8 @@ export function getCurrentMonthKey(now: Date = new Date()): string {
 
 /**
  * Atomically increments a non-PII monthly telemetry/quota counter for a tenant.
- * Never consumes billable draft quota (`drafts_generated` is updated solely inside `settleDraftGeneration`).
+ * Billable draft quota (`drafts_generated`) is reserved atomically before provider invocation
+ * via `reserveTenantMonthlySlot` and released via `releaseTenantMonthlySlot` if settlement is not reached.
  */
 export async function incrementTenantUsageCounter(
   dbOrTx: any,
@@ -225,7 +227,8 @@ export async function checkSessionAndReplay(
   db: any,
   sessionId: string,
   clientDraftId: string,
-  payloadFingerprint: string
+  payloadFingerprint: string,
+  monthKey: string = getCurrentMonthKey()
 ): Promise<ReplayCheckResult> {
   const rows = await db.execute(sql`
     SELECT 
@@ -301,12 +304,19 @@ export async function checkSessionAndReplay(
     throw new QuotaExceededError();
   }
 
-  // 7. Tenant Monthly AI Quota Pre-check (replays already bypassed above)
-  const monthKey = getCurrentMonthKey();
+  // 7. Tenant Monthly AI Quota Fast Pre-check (replays already bypassed above; authoritative atomic reservation happens in reserveTenantMonthlySlot)
   const monthlyRows = await db.execute(sql`
     SELECT
       s.ai_monthly_quota,
-      COALESCE(u.drafts_generated, 0) AS drafts_generated
+      COALESCE(u.drafts_generated, 0) AS drafts_generated,
+      (
+        SELECT COUNT(*)::int
+        FROM tenant_ai_quota_reservations r
+        WHERE r.tenant_id = t.id
+          AND r.month_key = ${monthKey}
+          AND r.status = 'active'
+          AND r.expires_at > clock_timestamp()
+      ) AS active_reservations
     FROM tenants t
     LEFT JOIN subscriptions s ON s.tenant_id = t.id
     LEFT JOIN tenant_ai_usage_monthly u
@@ -320,8 +330,9 @@ export async function checkSessionAndReplay(
       ? Number(monthlyRow.ai_monthly_quota)
       : getEnv().DEFAULT_TENANT_AI_MONTHLY_QUOTA;
   const currentMonthlyDrafts = Number(monthlyRow?.drafts_generated ?? 0);
+  const activeReservations = Number(monthlyRow?.active_reservations ?? 0);
 
-  if (effectiveMonthlyQuota <= 0 || currentMonthlyDrafts >= effectiveMonthlyQuota) {
+  if (effectiveMonthlyQuota <= 0 || currentMonthlyDrafts + activeReservations >= effectiveMonthlyQuota) {
     await incrementTenantUsageCounter(db, row.tenant_id, monthKey, 'quota_blocked').catch(() => {});
     throw new QuotaExceededError('Monthly AI generation quota exceeded for this business');
   }
@@ -426,6 +437,233 @@ export async function releaseSessionLease(
   return sessionRow ? Number(sessionRow.generations_remaining) : 0;
 }
 
+export interface ReserveMonthlySlotOptions {
+  reservationId?: string;
+  sessionId?: string | null;
+  ttlSeconds?: number;
+}
+
+export interface ReserveMonthlySlotResult {
+  reservationId: string;
+  monthKey: string;
+  expiresAt: string;
+  draftsGenerated: number;
+  activeReservations: number;
+  effectiveMonthlyQuota: number;
+}
+
+/**
+ * Atomically reserves 1 monthly AI generation slot BEFORE calling the upstream provider
+ * by inserting a bounded, crash-recoverable row into `tenant_ai_quota_reservations`.
+ *
+ * Uses `FOR UPDATE` on `(tenant_id, month_key)` in `tenant_ai_usage_monthly` so concurrent
+ * requests for the same tenant & UTC month serialize cleanly, inline-recover expired
+ * abandoned reservations for that tenant/month, and enforce:
+ *   `drafts_generated + active_unexpired_reservations < effectiveMonthlyQuota`.
+ */
+export async function reserveTenantMonthlySlot(
+  db: any,
+  tenantId: string,
+  monthKey: string,
+  options?: ReserveMonthlySlotOptions
+): Promise<ReserveMonthlySlotResult> {
+  const reservationId = options?.reservationId ?? crypto.randomUUID();
+  const sessionId = options?.sessionId ?? null;
+  const ttlSeconds = Math.max(0, options?.ttlSeconds ?? AiAssistantConstants.LOCK_LEASE_DURATION_SECONDS);
+
+  const outcome = await db.transaction(async (tx: any) => {
+    const tRows = await tx.execute(sql`
+      SELECT id, status FROM tenants WHERE id = ${tenantId} FOR SHARE;
+    `);
+    const tenant = (tRows.rows || tRows)[0];
+    if (!tenant || tenant.status !== 'active') {
+      return { status: 'suspended' as const };
+    }
+
+    await tx.execute(sql`
+      INSERT INTO tenant_ai_usage_monthly (tenant_id, month_key, drafts_generated, updated_at)
+      VALUES (${tenantId}, ${monthKey}, 0, clock_timestamp())
+      ON CONFLICT (tenant_id, month_key) DO NOTHING;
+    `);
+
+    // Serialize quota checks & reservations for this (tenant, monthKey)
+    const usageLockRows = await tx.execute(sql`
+      SELECT drafts_generated
+      FROM tenant_ai_usage_monthly
+      WHERE tenant_id = ${tenantId}
+        AND month_key = ${monthKey}
+      FOR UPDATE;
+    `);
+    const currentDrafts = Number((usageLockRows.rows || usageLockRows)[0]?.drafts_generated ?? 0);
+
+    // Inline idempotent crash recovery for expired abandoned reservations in this (tenant, monthKey)
+    await tx.execute(sql`
+      UPDATE tenant_ai_quota_reservations
+      SET status = 'expired',
+          resolved_at = clock_timestamp()
+      WHERE tenant_id = ${tenantId}
+        AND month_key = ${monthKey}
+        AND status = 'active'
+        AND expires_at <= clock_timestamp();
+    `);
+
+    const subRows = await tx.execute(sql`
+      SELECT ai_monthly_quota
+      FROM subscriptions
+      WHERE tenant_id = ${tenantId}
+      FOR SHARE;
+    `);
+    const subRow = (subRows.rows || subRows)[0];
+    const effectiveMonthlyQuota =
+      subRow?.ai_monthly_quota !== undefined && subRow?.ai_monthly_quota !== null
+        ? Number(subRow.ai_monthly_quota)
+        : getEnv().DEFAULT_TENANT_AI_MONTHLY_QUOTA;
+
+    if (effectiveMonthlyQuota <= 0) {
+      await tx.execute(sql`
+        UPDATE tenant_ai_usage_monthly
+        SET quota_blocked_count = quota_blocked_count + 1,
+            updated_at = clock_timestamp()
+        WHERE tenant_id = ${tenantId}
+          AND month_key = ${monthKey};
+      `);
+      return { status: 'quota_exceeded' as const, effectiveMonthlyQuota };
+    }
+
+    const activeRows = await tx.execute(sql`
+      SELECT COUNT(*)::int AS active_count
+      FROM tenant_ai_quota_reservations
+      WHERE tenant_id = ${tenantId}
+        AND month_key = ${monthKey}
+        AND status = 'active'
+        AND expires_at > clock_timestamp();
+    `);
+    const activeCount = Number((activeRows.rows || activeRows)[0]?.active_count ?? 0);
+
+    if (currentDrafts + activeCount >= effectiveMonthlyQuota) {
+      await tx.execute(sql`
+        UPDATE tenant_ai_usage_monthly
+        SET quota_blocked_count = quota_blocked_count + 1,
+            updated_at = clock_timestamp()
+        WHERE tenant_id = ${tenantId}
+          AND month_key = ${monthKey};
+      `);
+      return { status: 'quota_exceeded' as const, effectiveMonthlyQuota };
+    }
+
+    const insertRes = await tx.execute(sql`
+      INSERT INTO tenant_ai_quota_reservations (
+        id,
+        tenant_id,
+        month_key,
+        session_id,
+        status,
+        expires_at,
+        created_at
+      ) VALUES (
+        ${reservationId},
+        ${tenantId},
+        ${monthKey},
+        ${sessionId},
+        'active',
+        clock_timestamp() + make_interval(secs => ${ttlSeconds}),
+        clock_timestamp()
+      )
+      RETURNING id, expires_at;
+    `);
+    const insertedRow = (insertRes.rows || insertRes)[0];
+
+    return {
+      status: 'reserved' as const,
+      reservationId: String(insertedRow.id),
+      monthKey,
+      expiresAt: new Date(insertedRow.expires_at).toISOString(),
+      draftsGenerated: currentDrafts,
+      activeReservations: activeCount + 1,
+      effectiveMonthlyQuota,
+    };
+  });
+
+  if (outcome.status === 'suspended') {
+    throw new TenantSuspendedError('This business is currently unavailable.');
+  }
+  if (outcome.status === 'quota_exceeded') {
+    throw new QuotaExceededError('Monthly AI generation quota exceeded for this business');
+  }
+
+  return {
+    reservationId: outcome.reservationId,
+    monthKey: outcome.monthKey,
+    expiresAt: outcome.expiresAt,
+    draftsGenerated: outcome.draftsGenerated,
+    activeReservations: outcome.activeReservations,
+    effectiveMonthlyQuota: outcome.effectiveMonthlyQuota,
+  };
+}
+
+/**
+ * Idempotently releases an active monthly quota reservation on handled failure paths.
+ * Scoped to `(reservationId, tenantId, status = 'active')` so duplicate releases or
+ * cross-tenant interference cannot occur and completed `drafts_generated` is untouched.
+ */
+export async function releaseTenantMonthlySlot(
+  db: any,
+  tenantId: string,
+  reservationId: string
+): Promise<{ released: boolean; monthKey: string | null }> {
+  const result = await db.execute(sql`
+    UPDATE tenant_ai_quota_reservations
+    SET status = 'released',
+        resolved_at = clock_timestamp()
+    WHERE id = ${reservationId}
+      AND tenant_id = ${tenantId}
+      AND status = 'active'
+    RETURNING month_key;
+  `);
+  const row = (result.rows || result)[0];
+  return {
+    released: Boolean(row),
+    monthKey: row?.month_key ?? null,
+  };
+}
+
+/**
+ * Idempotent crash-recovery sweep for abandoned expired AI quota reservations.
+ * Transitions `status = 'active' AND expires_at <= clock_timestamp()` to `'expired'`.
+ * Safe to invoke concurrently or repeatedly: cannot release the same reservation twice,
+ * cannot affect active reservations, and never mutates other tenants' quotas.
+ */
+export async function recoverExpiredQuotaReservations(
+  db: any,
+  options?: { tenantId?: string }
+): Promise<{ recoveredCount: number; recoveredIds: string[] }> {
+  const result = options?.tenantId
+    ? await db.execute(sql`
+        UPDATE tenant_ai_quota_reservations
+        SET status = 'expired',
+            resolved_at = clock_timestamp()
+        WHERE tenant_id = ${options.tenantId}
+          AND status = 'active'
+          AND expires_at <= clock_timestamp()
+        RETURNING id;
+      `)
+    : await db.execute(sql`
+        UPDATE tenant_ai_quota_reservations
+        SET status = 'expired',
+            resolved_at = clock_timestamp()
+        WHERE status = 'active'
+          AND expires_at <= clock_timestamp()
+        RETURNING id;
+      `);
+
+  const rows = result.rows || result;
+  const recoveredIds = Array.isArray(rows) ? rows.map((r: any) => String(r.id)) : [];
+  return {
+    recoveredCount: recoveredIds.length,
+    recoveredIds,
+  };
+}
+
 export interface SettleDraftParams {
   sessionId: string;
   tenantId: string;
@@ -433,6 +671,8 @@ export interface SettleDraftParams {
   campaignId: string;
   lockToken: string;
   expectedQuota: number;
+  reservationId: string;
+  reservedMonthKey: string;
   clientDraftId: string;
   payloadFingerprint: string;
   draftText: string;
@@ -535,39 +775,38 @@ export async function settleDraftGeneration(
     }
     const newGenerationsRemaining = Number(updated.generations_remaining);
 
-    // 6. Atomic Monthly Tenant Quota Settlement (strict monotonic hierarchy after T -> L -> C -> S)
-    const monthKey = getCurrentMonthKey();
+    // 6. Atomically consume durable quota reservation & increment completed drafts on pinned UTC monthKey
     await tx.execute(sql`
-      INSERT INTO tenant_ai_usage_monthly (tenant_id, month_key, drafts_generated, updated_at)
-      VALUES (${params.tenantId}, ${monthKey}, 0, clock_timestamp())
-      ON CONFLICT (tenant_id, month_key) DO NOTHING;
-    `);
-
-    const subRows = await tx.execute(sql`
-      SELECT ai_monthly_quota
-      FROM subscriptions
+      SELECT drafts_generated
+      FROM tenant_ai_usage_monthly
       WHERE tenant_id = ${params.tenantId}
-      FOR SHARE;
+        AND month_key = ${params.reservedMonthKey}
+      FOR UPDATE;
     `);
-    const subRow = (subRows.rows || subRows)[0];
-    const effectiveMonthlyQuota =
-      subRow?.ai_monthly_quota !== undefined && subRow?.ai_monthly_quota !== null
-        ? Number(subRow.ai_monthly_quota)
-        : getEnv().DEFAULT_TENANT_AI_MONTHLY_QUOTA;
 
-    const usageUpdateResult = await tx.execute(sql`
+    const consumedRes = await tx.execute(sql`
+      UPDATE tenant_ai_quota_reservations
+      SET status = 'consumed',
+          resolved_at = clock_timestamp()
+      WHERE id = ${params.reservationId}
+        AND tenant_id = ${params.tenantId}
+        AND month_key = ${params.reservedMonthKey}
+        AND status = 'active'
+        AND expires_at > clock_timestamp()
+      RETURNING id;
+    `);
+    const consumedRow = (consumedRes.rows || consumedRes)[0];
+    if (!consumedRow) {
+      throw new LeaseLostError('Monthly quota reservation expired or was already resolved');
+    }
+
+    await tx.execute(sql`
       UPDATE tenant_ai_usage_monthly
       SET drafts_generated = drafts_generated + 1,
           updated_at = clock_timestamp()
       WHERE tenant_id = ${params.tenantId}
-        AND month_key = ${monthKey}
-        AND drafts_generated < ${effectiveMonthlyQuota}
-      RETURNING drafts_generated;
+        AND month_key = ${params.reservedMonthKey};
     `);
-    const updatedUsage = (usageUpdateResult.rows || usageUpdateResult)[0];
-    if (!updatedUsage) {
-      throw new QuotaExceededError('Monthly AI generation quota exceeded for this business');
-    }
 
     // 7. Atomic Draft Insertion
     const insertResult = await tx.execute(sql`
