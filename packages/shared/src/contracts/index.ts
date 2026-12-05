@@ -1,10 +1,18 @@
-import type { Role, TenantStatus, CampaignStatus, FeedbackStatus } from '../constants/index.js';
+import type {
+  Role,
+  TenantStatus,
+  SubscriptionStatus,
+  CampaignStatus,
+  FeedbackStatus,
+} from '../constants/index.js';
 
 export interface UserDTO {
   id: string;
   email: string;
   fullName: string;
   isPlatformAdmin: boolean;
+  isActive?: boolean;
+  lastLoginAt?: string | null;
   createdAt: string;
 }
 
@@ -20,8 +28,96 @@ export interface TenantDTO {
 
 export interface AuthResponseDTO {
   user: UserDTO;
-  activeTenant: TenantDTO;
+  activeTenant: TenantDTO | null;
   availableTenants: TenantDTO[];
+}
+
+export interface AdminAuditLogDTO {
+  id: string;
+  actorUserId: string | null;
+  actorEmail: string;
+  action: string;
+  targetTenantId: string | null;
+  targetEntityType: string | null;
+  targetEntityId: string | null;
+  metadata: Record<string, unknown> | null;
+  ipAddress: string | null;
+  createdAt: string;
+}
+
+export interface TenantUsageSummaryDTO {
+  tenantId: string;
+  monthKey: string;
+  draftsGenerated: number;
+  insufficientContextCount: number;
+  guardrailRejectedCount: number;
+  quotaBlockedCount: number;
+  sessionsCreated: number;
+  aiMonthlyQuota: number;
+  updatedAt: string;
+}
+
+export interface SubscriptionDTO {
+  tenantId: string;
+  plan: string;
+  status: SubscriptionStatus;
+  aiMonthlyQuota: number;
+  billingNotes: string | null;
+  amountInr: number | null;
+  currentPeriodEnd: string | null;
+  updatedAt: string;
+}
+
+export interface AdminTenantSummaryMetricsDTO {
+  locationCount: number;
+  activeLocationCount: number;
+  activeCampaignCount: number;
+  plan: string;
+  subscriptionStatus: SubscriptionStatus;
+  aiMonthlyQuota: number;
+  currentMonthDraftsGenerated: number;
+  currentMonthSessionsCreated: number;
+}
+
+export interface AdminTenantDTO {
+  id: string;
+  slug: string;
+  displayName: string;
+  status: TenantStatus;
+  brandColor: string | null;
+  ownerContactName: string | null;
+  ownerContactEmail: string | null;
+  ownerContactPhone: string | null;
+  operatorNotes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  summary?: AdminTenantSummaryMetricsDTO;
+}
+
+export interface AdminTenantDetailDTO {
+  tenant: AdminTenantDTO;
+  subscription: SubscriptionDTO;
+  usage: TenantUsageSummaryDTO;
+  stats: {
+    locationCount: number;
+    activeLocationCount: number;
+    activeCampaignCount: number;
+    historicalFeedbackCount: number;
+  };
+}
+
+export interface AdminPlatformOverviewDTO {
+  totalBusinesses: number;
+  activeBusinesses: number;
+  suspendedBusinesses: number;
+  canceledBusinesses: number;
+  totalLocations: number;
+  activeCampaigns: number;
+  currentMonthKey: string;
+  currentMonthDraftsGenerated: number;
+  currentMonthSessionsCreated: number;
+  currentMonthQuotaBlockedCount: number;
+  totalAuditEvents: number;
 }
 
 export interface ApiErrorEnvelope {

@@ -1,4 +1,10 @@
 import { z } from 'zod';
+import { CreateLocationSchema } from './location.schema.js';
+import { CreateServiceSchema } from './service.schema.js';
+import { CreateCampaignSchema } from './campaign.schema.js';
+
+export const TenantPlanEnum = z.enum(['pilot_free', 'managed_basic', 'managed_pro', 'custom']);
+export const SubscriptionStatusEnum = z.enum(['trialing', 'active', 'past_due', 'suspended']);
 
 export const CreateTenantSchema = z
   .object({
@@ -20,7 +26,12 @@ export const CreateTenantSchema = z
       .string()
       .regex(/^#[0-9a-fA-F]{6}$/, { message: 'Invalid hex color' })
       .optional(),
-    logoUrl: z.string().url().max(512).optional(),
+    ownerContactName: z.string().trim().min(2).max(100).optional().nullable(),
+    ownerContactEmail: z.string().trim().email().max(255).optional().nullable(),
+    ownerContactPhone: z.string().trim().max(30).optional().nullable(),
+    operatorNotes: z.string().trim().max(2000).optional().nullable(),
+    plan: TenantPlanEnum.optional(),
+    aiMonthlyQuota: z.number().int().min(0).max(100_000).optional(),
   })
   .strict();
 
@@ -36,10 +47,92 @@ export const UpdateTenantSchema = z
       .string()
       .trim()
       .min(2, { message: 'Business name must be at least 2 characters' })
-      .max(150),
+      .max(150)
+      .optional(),
+    brandColor: z
+      .string()
+      .regex(/^#[0-9a-fA-F]{6}$/, { message: 'Invalid hex color' })
+      .optional(),
+    ownerContactName: z.string().trim().min(2).max(100).optional().nullable(),
+    ownerContactEmail: z.string().trim().email().max(255).optional().nullable(),
+    ownerContactPhone: z.string().trim().max(30).optional().nullable(),
+    operatorNotes: z.string().trim().max(2000).optional().nullable(),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      data.displayName !== undefined ||
+      data.brandColor !== undefined ||
+      data.ownerContactName !== undefined ||
+      data.ownerContactEmail !== undefined ||
+      data.ownerContactPhone !== undefined ||
+      data.operatorNotes !== undefined,
+    { message: 'At least one field must be provided for tenant update' }
+  );
+
+export const OnboardTenantSchema = z
+  .object({
+    business: CreateTenantSchema,
+    primaryLocation: CreateLocationSchema,
+    services: z.array(CreateServiceSchema).max(50).optional().default([]),
+    campaign: CreateCampaignSchema.optional(),
   })
   .strict();
+
+export const TenantLifecycleActionSchema = z
+  .object({
+    reason: z.string().trim().min(3).max(500).optional(),
+  })
+  .strict();
+
+export const UpdateSubscriptionSchema = z
+  .object({
+    plan: TenantPlanEnum.optional(),
+    status: SubscriptionStatusEnum.optional(),
+    aiMonthlyQuota: z.number().int().min(0).max(100_000).optional(),
+    amountInr: z.number().int().min(0).max(10_000_000).nullable().optional(),
+    billingNotes: z.string().trim().max(2000).nullable().optional(),
+    currentPeriodEnd: z.string().datetime().nullable().optional(),
+  })
+  .strict()
+  .refine(
+    (data) =>
+      data.plan !== undefined ||
+      data.status !== undefined ||
+      data.aiMonthlyQuota !== undefined ||
+      data.amountInr !== undefined ||
+      data.billingNotes !== undefined ||
+      data.currentPeriodEnd !== undefined,
+    { message: 'At least one subscription field must be provided' }
+  );
+
+export const AdminTenantListQuerySchema = z.object({
+  search: z.string().trim().max(150).optional(),
+  status: z.enum(['all', 'active', 'suspended', 'canceled']).optional().default('all'),
+  page: z.coerce.number().int().min(1).optional().default(1),
+  limit: z.coerce.number().int().min(1).max(100).optional().default(20),
+});
+
+export const AdminAuditLogQuerySchema = z.object({
+  tenantId: z.string().uuid().optional(),
+  action: z.string().trim().max(80).optional(),
+  page: z.coerce.number().int().min(1).optional().default(1),
+  limit: z.coerce.number().int().min(1).max(100).optional().default(25),
+});
+
+export const AdminUsageQuerySchema = z.object({
+  monthKey: z
+    .string()
+    .regex(/^\d{4}-\d{2}$/, { message: 'monthKey must match YYYY-MM format' })
+    .optional(),
+});
 
 export type CreateTenantInput = z.infer<typeof CreateTenantSchema>;
 export type SwitchTenantInput = z.infer<typeof SwitchTenantSchema>;
 export type UpdateTenantInput = z.infer<typeof UpdateTenantSchema>;
+export type OnboardTenantInput = z.infer<typeof OnboardTenantSchema>;
+export type TenantLifecycleActionInput = z.infer<typeof TenantLifecycleActionSchema>;
+export type UpdateSubscriptionInput = z.infer<typeof UpdateSubscriptionSchema>;
+export type AdminTenantListQueryInput = z.infer<typeof AdminTenantListQuerySchema>;
+export type AdminAuditLogQueryInput = z.infer<typeof AdminAuditLogQuerySchema>;
+export type AdminUsageQueryInput = z.infer<typeof AdminUsageQuerySchema>;

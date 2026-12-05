@@ -80,7 +80,9 @@ export type FeedbackStatus = (typeof FeedbackStatuses)[keyof typeof FeedbackStat
 
 export const AuthConstants = {
   MIN_PASSWORD_LENGTH: 8,
+  MIN_OPERATOR_PASSWORD_LENGTH: 12,
   SESSION_TTL_DAYS: 7,
+  OPERATOR_SESSION_TTL_HOURS: 24,
   COOKIE_NAME: 'review_session',
 } as const;
 
