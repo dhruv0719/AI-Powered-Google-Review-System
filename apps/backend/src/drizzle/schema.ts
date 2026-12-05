@@ -13,6 +13,7 @@ import {
   smallint,
   text,
   primaryKey,
+  jsonb,
 } from 'drizzle-orm/pg-core';
 import { sql } from 'drizzle-orm';
 
@@ -25,6 +26,8 @@ export const users = pgTable(
     passwordHash: varchar('password_hash', { length: 255 }).notNull(),
     fullName: varchar('full_name', { length: 100 }).notNull(),
     isPlatformAdmin: boolean('is_platform_admin').notNull().default(false),
+    isActive: boolean('is_active').notNull().default(true),
+    lastLoginAt: timestamp('last_login_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
@@ -41,18 +44,20 @@ export const tenants = pgTable(
     logoUrl: varchar('logo_url', { length: 512 }),
     brandColor: varchar('brand_color', { length: 7 }).default('#2563EB'),
     status: varchar('status', { length: 30 }).notNull().default('active'),
+    ownerContactName: varchar('owner_contact_name', { length: 100 }),
+    ownerContactEmail: varchar('owner_contact_email', { length: 255 }),
+    ownerContactPhone: varchar('owner_contact_phone', { length: 30 }),
+    operatorNotes: text('operator_notes'),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('idx_tenants_slug').on(table.slug)]
+  (table) => [
+    index('idx_tenants_slug').on(table.slug),
+    check('check_tenant_status', sql`${table.status} IN ('active', 'suspended', 'canceled')`),
+  ]
 );
 
-// 3. Tenant Memberships
-// Single canonical unique constraint on (user_id, tenant_id) enforces:
-// 1. A user cannot be added to the same tenant more than once.
-// 2. Backs the composite foreign key from sessions(user_id, active_tenant_id).
-// 3. Automatically provides a B-tree index on user_id as the leading column.
-// An index on tenant_id optimizes member lookups by tenant.
+// 3. Tenant Memberships (Preserved historical association table; decoupled from operator session/authz)
 export const tenantMemberships = pgTable(
   'tenant_memberships',
   {
@@ -72,21 +77,30 @@ export const tenantMemberships = pgTable(
   ]
 );
 
-// 4. Subscriptions (Minimal Milestone 1 Foundation)
-export const subscriptions = pgTable('subscriptions', {
-  id: uuid('id').defaultRandom().primaryKey(),
-  tenantId: uuid('tenant_id')
-    .notNull()
-    .unique()
-    .references(() => tenants.id, { onDelete: 'cascade' }),
-  plan: varchar('plan', { length: 50 }).notNull().default('pilot_free'),
-  status: varchar('status', { length: 30 }).notNull().default('active'),
-  currentPeriodEnd: timestamp('current_period_end', { withTimezone: true }),
-  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-  updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-});
+// 4. Subscriptions & AI Quota Tracking per Business
+export const subscriptions = pgTable(
+  'subscriptions',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .unique()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    plan: varchar('plan', { length: 50 }).notNull().default('pilot_free'),
+    status: varchar('status', { length: 30 }).notNull().default('active'),
+    aiMonthlyQuota: integer('ai_monthly_quota').notNull().default(200),
+    billingNotes: text('billing_notes'),
+    amountInr: integer('amount_inr'),
+    currentPeriodEnd: timestamp('current_period_end', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    check('check_ai_monthly_quota_non_negative', sql`${table.aiMonthlyQuota} >= 0`),
+  ]
+);
 
-// 5. Sessions (Authenticated Owner Sessions with Session Integrity & Data Minimization)
+// 5. Sessions (Authenticated Platform Operator Sessions)
 export const sessions = pgTable(
   'sessions',
   {
@@ -94,17 +108,11 @@ export const sessions = pgTable(
     userId: uuid('user_id')
       .notNull()
       .references(() => users.id, { onDelete: 'cascade' }),
-    activeTenantId: uuid('active_tenant_id')
-      .notNull()
-      .references(() => tenants.id, { onDelete: 'cascade' }),
+    activeTenantId: uuid('active_tenant_id').references(() => tenants.id, { onDelete: 'set null' }),
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
   (table) => [
-    foreignKey({
-      columns: [table.userId, table.activeTenantId],
-      foreignColumns: [tenantMemberships.userId, tenantMemberships.tenantId],
-    }).onDelete('cascade'),
     index('idx_sessions_user').on(table.userId),
     index('idx_sessions_expires_at').on(table.expiresAt),
   ]
@@ -313,6 +321,49 @@ export const ephemeralSessionDrafts = pgTable(
       'check_settlement_remaining_bounds',
       sql`${table.generationsRemainingAtSettlement} >= 0 AND ${table.generationsRemainingAtSettlement} <= 2`
     ),
+  ]
+);
+
+// 13. Admin Audit Logs (Append-Only Operator Security & Lifecycle Audit Trail)
+export const adminAuditLogs = pgTable(
+  'admin_audit_logs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    actorUserId: uuid('actor_user_id').references(() => users.id, { onDelete: 'set null' }),
+    actorEmail: varchar('actor_email', { length: 255 }).notNull(),
+    action: varchar('action', { length: 80 }).notNull(),
+    targetTenantId: uuid('target_tenant_id'),
+    targetEntityType: varchar('target_entity_type', { length: 40 }),
+    targetEntityId: uuid('target_entity_id'),
+    metadata: jsonb('metadata'),
+    ipAddress: varchar('ip_address', { length: 45 }),
+    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index('idx_admin_audit_created_at').on(table.createdAt),
+    index('idx_admin_audit_tenant_created').on(table.targetTenantId, table.createdAt),
+    index('idx_admin_audit_action').on(table.action),
+  ]
+);
+
+// 14. Tenant AI Monthly Usage (Aggregate Non-PII Quota Tracking)
+export const tenantAiUsageMonthly = pgTable(
+  'tenant_ai_usage_monthly',
+  {
+    tenantId: uuid('tenant_id')
+      .notNull()
+      .references(() => tenants.id, { onDelete: 'cascade' }),
+    monthKey: varchar('month_key', { length: 7 }).notNull(),
+    draftsGenerated: integer('drafts_generated').notNull().default(0),
+    insufficientContextCount: integer('insufficient_context_count').notNull().default(0),
+    guardrailRejectedCount: integer('guardrail_rejected_count').notNull().default(0),
+    quotaBlockedCount: integer('quota_blocked_count').notNull().default(0),
+    sessionsCreated: integer('sessions_created').notNull().default(0),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.tenantId, table.monthKey] }),
+    index('idx_tenant_ai_usage_month').on(table.monthKey),
   ]
 );
 

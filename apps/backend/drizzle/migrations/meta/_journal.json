@@ -36,6 +36,13 @@
       "when": 1795504928394,
       "tag": "0004_add_ai_drafts_and_quota",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796443574430,
+      "tag": "0005_operator_managed_model",
+      "breakpoints": true
     }
   ]
 }

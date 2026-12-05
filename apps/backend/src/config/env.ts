@@ -54,6 +54,22 @@ const EnvSchema = z
     AI_MODEL: z.string().default('openai/gpt-oss-20b'),
     GROQ_API_KEY: z.string().optional(),
     INTERNAL_PROXY_SECRET: z.string().optional(),
+    REQUIRE_PROXY_SECRET: z
+      .string()
+      .optional()
+      .transform((val) => {
+        if (val !== undefined && val.trim().length > 0) {
+          return val.trim().toLowerCase() === 'true';
+        }
+        return process.env.NODE_ENV === 'production';
+      }),
+    ENABLE_PRIVATE_FEEDBACK_INGEST: z
+      .string()
+      .optional()
+      .default('false')
+      .transform((val) => val.trim().toLowerCase() === 'true'),
+    OPERATOR_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(168).default(24),
+    DEFAULT_TENANT_AI_MONTHLY_QUOTA: z.coerce.number().int().min(0).max(100000).default(200),
   })
   .refine(
     (data) => {

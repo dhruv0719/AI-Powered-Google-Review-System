@@ -10,7 +10,8 @@
     "test:concurrency": "tsx scripts/test-postgres-concurrency.ts",
     "test:ai-concurrency": "tsx scripts/test-postgres-ai-concurrency.ts",
     "db:generate": "drizzle-kit generate",
-    "db:migrate": "tsx src/drizzle/migrate.ts"
+    "db:migrate": "tsx src/drizzle/migrate.ts",
+    "operator:bootstrap": "tsx scripts/bootstrap-operator.ts"
   },
   "dependencies": {
     "@fastify/cookie": "^10.0.1",
