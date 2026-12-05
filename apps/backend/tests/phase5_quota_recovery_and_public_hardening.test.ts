@@ -215,20 +215,25 @@ describe('Phase 5: Durable AI Quota Reservation Crash Recovery, Public QR Harden
       .from(ephemeralSessions)
       .where(eq(ephemeralSessions.tenantId, tenantAId));
 
-    // Tenant B (quota = 1) holds a live unexpired reservation in another tenant
-    const seededB = await seedTenantWithAdminAccess(app, db, {
-      email: 'p5-tenantb@platform.test',
-      businessName: 'Biz B',
+    // Tenant B (quota = 1) created by the same sole operator holds a live unexpired reservation
+    const tenantBRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/admin/tenants',
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: opAndA.op.cookie },
+      payload: {
+        displayName: 'Biz B',
+        aiMonthlyQuota: 1,
+      },
     });
-    await db.execute(sql`
-      UPDATE subscriptions SET ai_monthly_quota = 1 WHERE tenant_id = ${seededB.tenantId};
-    `);
+    expect(tenantBRes.statusCode).toBe(201);
+    const tenantBId = tenantBRes.json().id;
 
     const monthKey = '2027-02';
     const crashedSlotA = await reserveTenantMonthlySlot(db, tenantAId, monthKey, {
       sessionId: sessA!.id,
     });
-    const activeSlotB = await reserveTenantMonthlySlot(db, seededB.tenantId, monthKey);
+    const activeSlotB = await reserveTenantMonthlySlot(db, tenantBId, monthKey);
 
     // Simulate process crash leaving crashedSlotA expired past TTL while activeSlotB stays live
     await db.execute(sql`
@@ -240,7 +245,7 @@ describe('Phase 5: Durable AI Quota Reservation Crash Recovery, Public QR Harden
     // Wrong tenant cannot release Tenant A's reservation
     const wrongTenantRelease = await releaseTenantMonthlySlot(
       db,
-      seededB.tenantId,
+      tenantBId,
       crashedSlotA.reservationId
     );
     expect(wrongTenantRelease.released).toBe(false);
@@ -277,7 +282,7 @@ describe('Phase 5: Durable AI Quota Reservation Crash Recovery, Public QR Harden
       .from(tenantAiQuotaReservations)
       .where(eq(tenantAiQuotaReservations.id, activeSlotB.reservationId));
     expect(rowB!.status).toBe('active');
-    await expect(reserveTenantMonthlySlot(db, seededB.tenantId, monthKey)).rejects.toBeInstanceOf(
+    await expect(reserveTenantMonthlySlot(db, tenantBId, monthKey)).rejects.toBeInstanceOf(
       QuotaExceededError
     );
 

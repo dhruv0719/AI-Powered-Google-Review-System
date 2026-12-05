@@ -1,7 +1,7 @@
 import { PGlite } from '@electric-sql/pglite';
 import { drizzle } from 'drizzle-orm/pglite';
 import { migrate } from 'drizzle-orm/pglite/migrator';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import crypto from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
@@ -102,11 +102,57 @@ export async function seedTenantWithAdminAccess(
     slug?: string;
   }
 ) {
-  const auth = await seedOperatorAndLogin(app, db, {
-    email: options?.email,
-    password: options?.password,
-    fullName: options?.fullName,
-  });
+  const [existingOp] = await db
+    .select()
+    .from(schema.users)
+    .where(and(eq(schema.users.isPlatformAdmin, true), eq(schema.users.isActive, true)))
+    .limit(1);
+
+  let auth: {
+    user: { id: string; email: string; fullName: string; isPlatformAdmin: boolean; isActive: boolean };
+    email: string;
+    password: string;
+    cookie: string;
+    body: any;
+  };
+
+  if (!existingOp) {
+    const loggedIn = await seedOperatorAndLogin(app, db, {
+      email: options?.email,
+      password: options?.password,
+      fullName: options?.fullName,
+    });
+    auth = loggedIn;
+  } else {
+    const rawToken = generateSessionToken();
+    await db.insert(schema.sessions).values({
+      tokenHash: hashSessionToken(rawToken),
+      userId: existingOp.id,
+      activeTenantId: null,
+      expiresAt: new Date(Date.now() + 24 * 3600 * 1000),
+    });
+    auth = {
+      user: {
+        id: existingOp.id,
+        email: existingOp.email,
+        fullName: existingOp.fullName,
+        isPlatformAdmin: existingOp.isPlatformAdmin,
+        isActive: existingOp.isActive,
+      },
+      email: existingOp.email,
+      password: options?.password ?? 'OperatorPass123!',
+      cookie: rawToken,
+      body: {
+        user: {
+          id: existingOp.id,
+          email: existingOp.email,
+          fullName: existingOp.fullName,
+          isPlatformAdmin: existingOp.isPlatformAdmin,
+          createdAt: existingOp.createdAt.toISOString(),
+        },
+      },
+    };
+  }
 
   const createRes = await app.inject({
     method: 'POST',

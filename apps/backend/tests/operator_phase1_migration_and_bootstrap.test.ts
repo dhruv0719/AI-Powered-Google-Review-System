@@ -92,7 +92,7 @@ describe('Phase 1: Bootstrap CLI & Migration 0005 / Rollback Verification', () =
       .where(eq(users.id, res1.user.id));
     expect(await verifyPassword('RotatedOperatorPassword456!', uAfterRotate!.passwordHash)).toBe(true);
 
-    // 1f. Promoting an inactive non-admin user upgrades privileges and removes stale sessions
+    // 1f. Sole-operator invariant: cannot accidentally create or promote a 2nd admin without replaceExisting=true
     const legacyHash = await hashPassword('LegacyPass123!');
     const [legacyUser] = await db
       .insert(users)
@@ -105,6 +105,20 @@ describe('Phase 1: Bootstrap CLI & Migration 0005 / Rollback Verification', () =
       })
       .returning();
 
+    await expect(
+      bootstrapOperator(db as any, {
+        email: 'second-admin@platform.test',
+        password: 'AnotherStrongPassword123!',
+      })
+    ).rejects.toThrow(/already exists/i);
+
+    await expect(
+      bootstrapOperator(db as any, {
+        email: 'promote-me@platform.test',
+        password: 'PromotedOperatorPassword789!',
+      })
+    ).rejects.toThrow(/already exists/i);
+
     await db.insert(sessions).values({
       tokenHash: hashSessionToken(generateSessionToken()),
       userId: legacyUser!.id,
@@ -112,17 +126,23 @@ describe('Phase 1: Bootstrap CLI & Migration 0005 / Rollback Verification', () =
       expiresAt: new Date(Date.now() + 3600_000),
     });
 
+    // Explicit transfer (replaceExisting: true) demotes/deactivates prior admin and promotes new sole operator
     const promoted = await bootstrapOperator(db as any, {
       email: 'promote-me@platform.test',
       password: 'PromotedOperatorPassword789!',
+      replaceExisting: true,
     });
     expect(promoted.action).toBe('promoted');
     expect(promoted.user.isPlatformAdmin).toBe(true);
     expect(promoted.user.isActive).toBe(true);
     expect(await db.select().from(sessions)).toHaveLength(0);
 
+    const [priorAfterReplace] = await db.select().from(users).where(eq(users.id, res1.user.id));
+    expect(priorAfterReplace!.isPlatformAdmin).toBe(false);
+    expect(priorAfterReplace!.isActive).toBe(false);
+
     const audits = await db.select().from(adminAuditLogs);
-    expect(audits.length).toBeGreaterThanOrEqual(3);
+    expect(audits.length).toBeGreaterThanOrEqual(4);
   });
 
   it('2. applies Migration 0005 over pre-0005 schema cleanly, preserves data, backfills contacts, revokes non-admins, and rolls back cleanly', async () => {
@@ -131,7 +151,7 @@ describe('Phase 1: Bootstrap CLI & Migration 0005 / Rollback Verification', () =
     // Step A: Apply migrations 0000..0004 (pre-Phase-1 schema)
     const pre0005Files = fs
       .readdirSync(migrationsDir)
-      .filter((f) => f.endsWith('.sql') && !f.startsWith('0005_'))
+      .filter((f) => f.endsWith('.sql') && f < '0005_')
       .sort();
 
     expect(pre0005Files.length).toBeGreaterThanOrEqual(5);
