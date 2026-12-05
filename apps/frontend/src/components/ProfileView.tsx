@@ -66,7 +66,6 @@ export function ProfileView({ tenant, onTenantUpdated }: ProfileViewProps) {
 
         <div style={{ marginBottom: '16px', fontSize: '13px', color: '#6b7280' }}>
           <div><strong>Slug:</strong> {tenant.slug}</div>
-          <div><strong>Role:</strong> {tenant.role}</div>
           <div><strong>Status:</strong> {tenant.status}</div>
         </div>
 

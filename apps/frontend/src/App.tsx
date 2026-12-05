@@ -1,7 +1,8 @@
 import { BrowserRouter, Routes, Route } from 'react-router-dom';
 import { PublicCustomerLayout } from './layouts/PublicCustomerLayout.js';
 import { QRScanLanding } from './pages/public/QRScanLanding.js';
-import { OwnerPortal } from './components/OwnerPortal.js';
+import { PublicServiceHome } from './pages/public/PublicServiceHome.js';
+import { OperatorPortal } from './components/OperatorPortal.js';
 
 export function AppRoutes() {
   return (
@@ -9,7 +10,9 @@ export function AppRoutes() {
       <Route element={<PublicCustomerLayout />}>
         <Route path="/q/:code" element={<QRScanLanding />} />
       </Route>
-      <Route path="/*" element={<OwnerPortal />} />
+      <Route path="/operator" element={<OperatorPortal />} />
+      <Route path="/operator/*" element={<OperatorPortal />} />
+      <Route path="/*" element={<PublicServiceHome />} />
     </Routes>
   );
 }

@@ -8,7 +8,6 @@ import {
   CreatePrivateFeedbackInput,
   AuthResponseDTO,
   LoginInput,
-  RegisterInput,
 } from '@review-system/shared';
 import { publicApi } from './services/publicApi.js';
 
@@ -48,17 +47,15 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(data),
     }),
-  register: (data: RegisterInput) =>
-    request<AuthResponseDTO>('/auth/register', {
-      method: 'POST',
-      body: JSON.stringify(data),
-    }),
   logout: () =>
     request<{ status: string }>('/auth/logout', {
       method: 'POST',
     }),
-  switchTenant: (tenantId: string) =>
-    request<{ activeTenant: TenantDTO }>(`/owner/tenants/${tenantId}/switch`, { method: 'POST' }),
+  createTenant: (data: { displayName: string; slug?: string; brandColor?: string }) =>
+    request<TenantDTO>('/owner/tenants', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   updateTenant: (tenantId: string, displayName: string) =>
     request<TenantDTO>(`/owner/tenants/${tenantId}`, {
       method: 'PATCH',

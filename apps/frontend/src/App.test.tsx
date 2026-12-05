@@ -37,7 +37,6 @@ describe('App Routing', () => {
     );
     expect(screen.getByTestId('google-review-cta')).toBeInTheDocument();
 
-    // Verify PublicCustomerLayout integration
     const main = screen.getByRole('main');
     expect(main).toHaveAttribute('id', 'main-content');
     expect(screen.getByTestId('customer-layout-footer')).toHaveTextContent(
@@ -45,8 +44,8 @@ describe('App Routing', () => {
     );
   });
 
-  it('2. should route / (or owner path) to OwnerPortal rendering authentication form when unauthenticated', async () => {
-    vi.spyOn(api, 'getMe').mockRejectedValue(new Error('Unauthorized'));
+  it('2. should route / to neutral public landing with NO login, registration, or /operator links', () => {
+    const getMeSpy = vi.spyOn(api, 'getMe');
 
     render(
       <MemoryRouter initialEntries={['/']}>
@@ -54,15 +53,45 @@ describe('App Routing', () => {
       </MemoryRouter>
     );
 
+    expect(screen.getByTestId('public-service-home')).toBeInTheDocument();
+    expect(screen.getByText('Customer Review Assistance')).toBeInTheDocument();
+    expect(screen.queryByTestId('operator-login-form')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Register Business/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Operator Console/i)).not.toBeInTheDocument();
+    expect(screen.queryByRole('link')).not.toBeInTheDocument();
+    expect(getMeSpy).not.toHaveBeenCalled();
+  });
+
+  it('3. should route unknown paths to neutral public landing without exposing operator portal', () => {
+    render(
+      <MemoryRouter initialEntries={['/unknown-owner-path']}>
+        <AppRoutes />
+      </MemoryRouter>
+    );
+
+    expect(screen.getByTestId('public-service-home')).toBeInTheDocument();
+    expect(screen.queryByTestId('operator-login-form')).not.toBeInTheDocument();
+  });
+
+  it('4. should route /operator to OperatorPortal showing OperatorLogin without self-service registration', async () => {
+    vi.spyOn(api, 'getMe').mockRejectedValue(new Error('Unauthorized'));
+
+    render(
+      <MemoryRouter initialEntries={['/operator']}>
+        <AppRoutes />
+      </MemoryRouter>
+    );
+
     await waitFor(() => {
-      expect(screen.getByTestId('owner-auth-form')).toBeInTheDocument();
+      expect(screen.getByTestId('operator-login-form')).toBeInTheDocument();
     });
 
-    expect(screen.getByText('Review SaaS Portal')).toBeInTheDocument();
-    expect(screen.getByTestId('auth-mode-login-tab')).toBeInTheDocument();
-    expect(screen.getByTestId('login-email-input')).toBeInTheDocument();
-    expect(screen.getByTestId('login-password-input')).toBeInTheDocument();
-    expect(screen.getByTestId('auth-submit-button')).toHaveTextContent(/Log In/i);
+    expect(screen.getByText('Operator Console')).toBeInTheDocument();
+    expect(screen.getByTestId('operator-login-email-input')).toBeInTheDocument();
+    expect(screen.getByTestId('operator-login-password-input')).toBeInTheDocument();
+    expect(screen.getByTestId('operator-login-submit-button')).toHaveTextContent(/Sign In/i);
+    expect(screen.queryByTestId('auth-mode-register-tab')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('register-business-name-input')).not.toBeInTheDocument();
     expect(screen.queryByTestId('customer-layout-footer')).not.toBeInTheDocument();
   });
 });
