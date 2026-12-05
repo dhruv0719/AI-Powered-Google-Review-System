@@ -11,6 +11,23 @@ export async function hashPassword(password: string): Promise<string> {
   });
 }
 
+let cachedDummyHashTest: string | null = null;
+let cachedDummyHashProd: string | null = null;
+
+export async function getDummyPasswordHash(): Promise<string> {
+  const isTest = process.env.NODE_ENV === 'test';
+  if (isTest) {
+    if (!cachedDummyHashTest) {
+      cachedDummyHashTest = await hashPassword('dummy-constant-time-verification-pad');
+    }
+    return cachedDummyHashTest;
+  }
+  if (!cachedDummyHashProd) {
+    cachedDummyHashProd = await hashPassword('dummy-constant-time-verification-pad');
+  }
+  return cachedDummyHashProd;
+}
+
 export async function verifyPassword(password: string, hash: string): Promise<boolean> {
   try {
     return await argon2.verify(hash, password);

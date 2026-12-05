@@ -1,11 +1,12 @@
 import { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
 import fp from 'fastify-plugin';
-import { eq, and, gt } from 'drizzle-orm';
+import { eq, and } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
 import { sessions, users, tenants, tenantMemberships } from '../drizzle/schema.js';
 import { hashSessionToken } from '../utils/crypto.js';
-import { AuthConstants, ErrorCodes, Role, TenantStatus } from '@review-system/shared';
+import { AuthConstants, ErrorCodes, Role, Roles, TenantStatus } from '@review-system/shared';
 import { getEnv } from '../config/env.js';
+import { verifyAuthenticatedOrigin } from '../utils/csrf.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -14,11 +15,13 @@ declare module 'fastify' {
       email: string;
       fullName: string;
       isPlatformAdmin: boolean;
+      isActive: boolean;
+      lastLoginAt: Date | null;
       createdAt: Date;
     };
     session?: {
       tokenHash: string;
-      activeTenantId: string;
+      activeTenantId: string | null;
       expiresAt: Date;
     };
     activeTenant?: {
@@ -27,7 +30,6 @@ declare module 'fastify' {
       displayName: string;
       status: TenantStatus;
       brandColor: string | null;
-      logoUrl: string | null;
     };
     membership?: {
       role: Role;
@@ -46,9 +48,10 @@ const authPlugin: FastifyPluginAsync = async (fastify: FastifyInstance) => {
 
     const tokenHash = hashSessionToken(rawToken);
     const db = getDb();
+    const env = getEnv();
     const now = new Date();
 
-    // Query session with user, tenant, and membership in one join query
+    // Query session with user and optional active tenant/membership
     const rows = await db
       .select({
         session: sessions,
@@ -58,8 +61,8 @@ const authPlugin: FastifyPluginAsync = async (fastify: FastifyInstance) => {
       })
       .from(sessions)
       .innerJoin(users, eq(sessions.userId, users.id))
-      .innerJoin(tenants, eq(sessions.activeTenantId, tenants.id))
-      .innerJoin(
+      .leftJoin(tenants, eq(sessions.activeTenantId, tenants.id))
+      .leftJoin(
         tenantMemberships,
         and(
           eq(tenantMemberships.userId, sessions.userId),
@@ -75,10 +78,19 @@ const authPlugin: FastifyPluginAsync = async (fastify: FastifyInstance) => {
       return;
     }
 
-    // Check expiration
-    if (found.session.expiresAt <= now) {
+    // Check expiration and active platform-operator privilege invariant
+    if (
+      found.session.expiresAt <= now ||
+      !found.user.isPlatformAdmin ||
+      !found.user.isActive
+    ) {
       await db.delete(sessions).where(eq(sessions.tokenHash, tokenHash));
-      reply.clearCookie(AuthConstants.COOKIE_NAME, { path: '/' });
+      reply.clearCookie(AuthConstants.COOKIE_NAME, {
+        path: '/',
+        domain: env.COOKIE_DOMAIN,
+        secure: env.COOKIE_SECURE,
+        sameSite: 'lax',
+      });
       return;
     }
 
@@ -87,101 +99,7 @@ const authPlugin: FastifyPluginAsync = async (fastify: FastifyInstance) => {
       request.cookies[AuthConstants.COOKIE_NAME] &&
       ['POST', 'PUT', 'PATCH', 'DELETE'].includes(request.method)
     ) {
-      const origin = request.headers.origin;
-      const referer = request.headers.referer;
-      let originHeader: string;
-
-      if (origin) {
-        originHeader = Array.isArray(origin) ? origin[0] : origin;
-      } else if (referer) {
-        originHeader = Array.isArray(referer) ? referer[0] : referer;
-      } else {
-        reply.status(403).send({
-          error: {
-            code: ErrorCodes.FORBIDDEN,
-            message: 'Origin or Referer header required for state-changing requests',
-          },
-        });
-        return;
-      }
-
-      try {
-        const originUrl = new URL(originHeader);
-        const requestOrigin = originUrl.origin;
-        const env = getEnv();
-
-        // 1. Build canonical trusted origins set
-        const trustedOrigins = new Set<string>();
-
-        // Canonical frontend origin
-        if (env.PUBLIC_WEB_URL) {
-          try {
-            trustedOrigins.add(new URL(env.PUBLIC_WEB_URL).origin);
-          } catch {
-            trustedOrigins.add(env.PUBLIC_WEB_URL);
-          }
-        }
-
-        // Additional explicitly allowed origins
-        if (env.ALLOWED_ORIGINS) {
-          for (const rawOrigin of env.ALLOWED_ORIGINS.split(',')) {
-            const trimmed = rawOrigin.trim();
-            if (trimmed) {
-              try {
-                trustedOrigins.add(new URL(trimmed).origin);
-              } catch {
-                trustedOrigins.add(trimmed);
-              }
-            }
-          }
-        }
-
-        // 2. Direct same-host check (when frontend and backend share the exact host/scheme/port)
-        const host = request.headers.host;
-        let isDirectHostMatch = false;
-        let hasHostMismatch = false;
-        let hasSchemeMismatch = false;
-
-        if (host) {
-          const normalizedOriginHost = originUrl.host.replace(/:(80|443)$/, '');
-          const normalizedTargetHost = host.replace(/:(80|443)$/, '');
-          const isSameHost = normalizedOriginHost === normalizedTargetHost;
-          const isSameScheme = request.protocol ? originUrl.protocol === `${request.protocol}:` : true;
-          if (isSameHost && isSameScheme) {
-            isDirectHostMatch = true;
-          } else if (!isSameHost) {
-            hasHostMismatch = true;
-          } else if (!isSameScheme) {
-            hasSchemeMismatch = true;
-          }
-        }
-
-        const isTrusted = isDirectHostMatch || trustedOrigins.has(requestOrigin);
-
-        if (!isTrusted) {
-          let message = 'Cross-Site Request Forgery blocked: untrusted origin';
-          if (hasHostMismatch) {
-            message = 'Cross-Site Request Forgery blocked: host mismatch';
-          } else if (hasSchemeMismatch) {
-            message = 'Cross-Site Request Forgery blocked: scheme mismatch';
-          }
-
-          reply.status(403).send({
-            error: {
-              code: ErrorCodes.FORBIDDEN,
-              message,
-            },
-          });
-          return;
-        }
-      } catch {
-        // Malformed origin/referer URL
-        reply.status(403).send({
-          error: {
-            code: ErrorCodes.FORBIDDEN,
-            message: 'Invalid origin or referer header',
-          },
-        });
+      if (!verifyAuthenticatedOrigin(request, reply, { requireHeader: true })) {
         return;
       }
     }
@@ -191,6 +109,8 @@ const authPlugin: FastifyPluginAsync = async (fastify: FastifyInstance) => {
       email: found.user.email,
       fullName: found.user.fullName,
       isPlatformAdmin: found.user.isPlatformAdmin,
+      isActive: found.user.isActive,
+      lastLoginAt: found.user.lastLoginAt,
       createdAt: found.user.createdAt,
     };
 
@@ -200,18 +120,25 @@ const authPlugin: FastifyPluginAsync = async (fastify: FastifyInstance) => {
       expiresAt: found.session.expiresAt,
     };
 
-    request.activeTenant = {
-      id: found.tenant.id,
-      slug: found.tenant.slug,
-      displayName: found.tenant.displayName,
-      status: found.tenant.status as TenantStatus,
-      brandColor: found.tenant.brandColor,
-      logoUrl: found.tenant.logoUrl,
-    };
+    if (found.tenant) {
+      request.activeTenant = {
+        id: found.tenant.id,
+        slug: found.tenant.slug,
+        displayName: found.tenant.displayName,
+        status: found.tenant.status as TenantStatus,
+        brandColor: found.tenant.brandColor,
+      };
+    }
 
-    request.membership = {
-      role: found.membership.role as Role,
-    };
+    if (found.membership) {
+      request.membership = {
+        role: found.membership.role as Role,
+      };
+    } else if (found.user.isPlatformAdmin && found.tenant) {
+      request.membership = {
+        role: Roles.OWNER,
+      };
+    }
   });
 };
 
@@ -221,6 +148,20 @@ export const requireAuth = async (request: FastifyRequest, reply: FastifyReply) 
       error: {
         code: ErrorCodes.UNAUTHORIZED,
         message: 'Authentication required',
+      },
+    });
+  }
+};
+
+export const requirePlatformAdmin = async (request: FastifyRequest, reply: FastifyReply) => {
+  await requireAuth(request, reply);
+  if (reply.sent) return;
+
+  if (!request.user?.isPlatformAdmin || !request.user.isActive) {
+    return reply.status(403).send({
+      error: {
+        code: ErrorCodes.FORBIDDEN,
+        message: 'Platform operator access required',
       },
     });
   }

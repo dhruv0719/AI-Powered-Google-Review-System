@@ -6,6 +6,7 @@ import fastifyRateLimit from '@fastify/rate-limit';
 import { getEnv } from './config/env.js';
 import authPlugin from './plugins/auth.js';
 import { authRoutes } from './routes/auth.routes.js';
+import { adminRoutes } from './routes/admin.routes.js';
 import { tenantRoutes } from './routes/tenant.routes.js';
 import { locationRoutes } from './routes/location.routes.js';
 import { serviceRoutes } from './routes/service.routes.js';
@@ -176,7 +177,7 @@ export function buildServer(options?: BuildServerOptions): FastifyInstance {
     const incomingForwardedIp = request.headers['x-forwarded-client-ip'];
     const currentEnv = getEnv();
     const configuredSecret = currentEnv.INTERNAL_PROXY_SECRET;
-    const isProduction = currentEnv.NODE_ENV === 'production';
+    const requireProxySecret = currentEnv.REQUIRE_PROXY_SECRET;
 
     if (configuredSecret) {
       const secretMatches = safeCompareSecret(incomingProxySecret, configuredSecret);
@@ -206,10 +207,10 @@ export function buildServer(options?: BuildServerOptions): FastifyInstance {
         });
       }
 
-      // In production, reject any direct access without valid proxy assertion
-      // except explicitly designated health check endpoints (/health and /ready)
-      if (isProduction && !isExemptHealthRoute(request.method, request.url)) {
-        request.log.warn({ method: request.method, url: request.url }, 'Direct access rejected in production without proxy identity');
+      // Enforce fail-closed direct-origin rejection when REQUIRE_PROXY_SECRET is active
+      // (defaults to true in production; keeps health probes /health and /ready reachable).
+      if (requireProxySecret && !isExemptHealthRoute(request.method, request.url)) {
+        request.log.warn({ method: request.method, url: request.url }, 'Direct access rejected without proxy identity');
         return reply.status(403).send({
           error: {
             code: ErrorCodes.FORBIDDEN,
@@ -324,11 +325,12 @@ export function buildServer(options?: BuildServerOptions): FastifyInstance {
       registerMax: options?.rateLimitOverrides?.authRegisterMax,
     },
   });
-  fastify.register(tenantRoutes, { prefix: '/api/v1/owner/tenants' });
-  fastify.register(locationRoutes, { prefix: '/api/v1/owner/tenants' });
-  fastify.register(serviceRoutes, { prefix: '/api/v1/owner/tenants' });
-  fastify.register(campaignRoutes, { prefix: '/api/v1/owner/tenants' });
-  fastify.register(feedbackRoutes, { prefix: '/api/v1/owner/tenants' });
+  fastify.register(adminRoutes, { prefix: '/api/v1/admin' });
+  fastify.register(tenantRoutes, { prefix: '/api/v1/admin/tenants' });
+  fastify.register(locationRoutes, { prefix: '/api/v1/admin/tenants' });
+  fastify.register(serviceRoutes, { prefix: '/api/v1/admin/tenants' });
+  fastify.register(campaignRoutes, { prefix: '/api/v1/admin/tenants' });
+  fastify.register(feedbackRoutes, { prefix: '/api/v1/admin/tenants' });
   fastify.register(publicRoutes, {
     prefix: '/api/v1/public',
     rateLimitOverrides: options?.rateLimitOverrides,

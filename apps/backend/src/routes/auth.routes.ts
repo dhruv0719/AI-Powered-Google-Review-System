@@ -1,33 +1,31 @@
 import { FastifyInstance, FastifyPluginAsync, FastifyReply, FastifyRequest } from 'fastify';
-import { eq, and } from 'drizzle-orm';
+import { asc, eq } from 'drizzle-orm';
 import { getDb } from '../db/index.js';
-import { users, tenants, tenantMemberships, subscriptions, sessions } from '../drizzle/schema.js';
-import { hashPassword, verifyPassword, generateSessionToken, hashSessionToken } from '../utils/crypto.js';
+import { users, tenants, sessions } from '../drizzle/schema.js';
 import {
-  RegisterSchema,
+  verifyPassword,
+  getDummyPasswordHash,
+  generateSessionToken,
+  hashSessionToken,
+} from '../utils/crypto.js';
+import { recordAdminAuditLog } from '../utils/audit.js';
+import { verifyAuthenticatedOrigin } from '../utils/csrf.js';
+import {
   LoginSchema,
   ErrorCodes,
   AuthConstants,
   UserDTO,
   TenantDTO,
   Role,
+  Roles,
   TenantStatus,
 } from '@review-system/shared';
-import { requireAuth } from '../plugins/auth.js';
+import { requirePlatformAdmin } from '../plugins/auth.js';
 import { getEnv } from '../config/env.js';
-
-function generateSlug(name: string): string {
-  const base = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-|-$)/g, '');
-  const randomSuffix = Math.random().toString(36).substring(2, 6);
-  return `${base || 'business'}-${randomSuffix}`;
-}
 
 function setSessionCookie(reply: FastifyReply, token: string) {
   const env = getEnv();
-  const maxAge = AuthConstants.SESSION_TTL_DAYS * 24 * 60 * 60; // seconds
+  const maxAge = env.OPERATOR_SESSION_TTL_HOURS * 60 * 60; // seconds
 
   reply.setCookie(AuthConstants.COOKIE_NAME, token, {
     path: '/',
@@ -37,6 +35,56 @@ function setSessionCookie(reply: FastifyReply, token: string) {
     domain: env.COOKIE_DOMAIN,
     maxAge,
   });
+}
+
+function clearSessionCookie(reply: FastifyReply) {
+  const env = getEnv();
+  reply.clearCookie(AuthConstants.COOKIE_NAME, {
+    path: '/',
+    domain: env.COOKIE_DOMAIN,
+    secure: env.COOKIE_SECURE,
+    sameSite: 'lax',
+  });
+}
+
+function toUserDTO(user: {
+  id: string;
+  email: string;
+  fullName: string;
+  isPlatformAdmin: boolean;
+  isActive: boolean;
+  lastLoginAt: Date | null;
+  createdAt: Date;
+}): UserDTO {
+  return {
+    id: user.id,
+    email: user.email,
+    fullName: user.fullName,
+    isPlatformAdmin: user.isPlatformAdmin,
+    isActive: user.isActive,
+    lastLoginAt: user.lastLoginAt ? user.lastLoginAt.toISOString() : null,
+    createdAt: user.createdAt.toISOString(),
+  };
+}
+
+function toTenantDTO(
+  tenant: {
+    id: string;
+    slug: string;
+    displayName: string;
+    status: string;
+    brandColor: string | null;
+  },
+  role: Role = Roles.OWNER
+): TenantDTO {
+  return {
+    id: tenant.id,
+    slug: tenant.slug,
+    displayName: tenant.displayName,
+    role,
+    status: tenant.status as TenantStatus,
+    brandColor: tenant.brandColor,
+  };
 }
 
 interface AuthRateLimitBucket {
@@ -152,146 +200,13 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (
   fastify: FastifyInstance,
   opts?: AuthRoutesOptions
 ) => {
-  const env = getEnv();
-  const isTest = env.NODE_ENV === 'test';
+  const initialEnv = getEnv();
+  const isTest = initialEnv.NODE_ENV === 'test';
 
   const loginMax = opts?.rateLimitOverrides?.loginMax ?? (isTest ? 1000 : 5);
-  const registerMax = opts?.rateLimitOverrides?.registerMax ?? (isTest ? 1000 : 3);
   const rateLimiter = opts?.rateLimiter ?? new BoundedAuthRateLimiter();
 
-  // 1. Register
-  fastify.post(
-    '/register',
-    {
-      preHandler: async (request: FastifyRequest, reply: FastifyReply) => {
-        const key = `auth:register:ip:${request.clientIp}`;
-        const res = rateLimiter.checkAndIncrement(key, registerMax);
-        if (!res.allowed) {
-          reply.header('Retry-After', String(res.retryAfterSeconds));
-          return reply.status(429).send({
-            error: {
-              code: ErrorCodes.RATE_LIMITED,
-              message: 'Too many registration attempts. Please try again in a few minutes.',
-            },
-          });
-        }
-      },
-    },
-    async (request: FastifyRequest, reply: FastifyReply) => {
-      const parseResult = RegisterSchema.safeParse(request.body);
-      if (!parseResult.success) {
-        return reply.status(400).send({
-          error: {
-            code: ErrorCodes.VALIDATION_ERROR,
-            message: 'Invalid registration input',
-            details: parseResult.error.issues.map((i) => ({
-              field: i.path.join('.'),
-              issue: i.message,
-            })),
-          },
-        });
-      }
-
-      const { email, password, fullName, businessName } = parseResult.data;
-      const db = getDb();
-
-      // Check if email already exists
-      const existing = await db
-        .select({ id: users.id })
-        .from(users)
-        .where(eq(users.email, email.toLowerCase()))
-        .limit(1);
-
-      if (existing.length > 0) {
-        return reply.status(409).send({
-          error: {
-            code: ErrorCodes.DUPLICATE_EMAIL,
-            message: 'A user with this email address already exists',
-          },
-        });
-      }
-
-      const passwordHash = await hashPassword(password);
-      const slug = generateSlug(businessName);
-      const rawToken = generateSessionToken();
-      const tokenHash = hashSessionToken(rawToken);
-      const expiresAt = new Date(Date.now() + AuthConstants.SESSION_TTL_DAYS * 24 * 60 * 60 * 1000);
-
-      // Atomic transaction: user + tenant + membership + subscription + session
-      const result = await db.transaction(async (tx) => {
-        const [newUser] = await tx
-          .insert(users)
-          .values({
-            email: email.toLowerCase(),
-            passwordHash,
-            fullName,
-            isPlatformAdmin: false, // Strictly false for standard registration
-          })
-          .returning();
-
-        const [newTenant] = await tx
-          .insert(tenants)
-          .values({
-            displayName: businessName,
-            slug,
-            status: 'active',
-          })
-          .returning();
-
-        const [newMembership] = await tx
-          .insert(tenantMemberships)
-          .values({
-            userId: newUser.id,
-            tenantId: newTenant.id,
-            role: 'owner',
-          })
-          .returning();
-
-        await tx.insert(subscriptions).values({
-          tenantId: newTenant.id,
-          plan: 'pilot_free',
-          status: 'active',
-        });
-
-        await tx.insert(sessions).values({
-          tokenHash,
-          userId: newUser.id,
-          activeTenantId: newTenant.id,
-          expiresAt,
-        });
-
-        return { user: newUser, tenant: newTenant, membership: newMembership };
-      });
-
-      setSessionCookie(reply, rawToken);
-
-      const userDTO: UserDTO = {
-        id: result.user.id,
-        email: result.user.email,
-        fullName: result.user.fullName,
-        isPlatformAdmin: result.user.isPlatformAdmin,
-        createdAt: result.user.createdAt.toISOString(),
-      };
-
-      const tenantDTO: TenantDTO = {
-        id: result.tenant.id,
-        slug: result.tenant.slug,
-        displayName: result.tenant.displayName,
-        role: result.membership.role as Role,
-        status: result.tenant.status as TenantStatus,
-        brandColor: result.tenant.brandColor,
-        logoUrl: result.tenant.logoUrl,
-      };
-
-      return reply.status(201).send({
-        user: userDTO,
-        activeTenant: tenantDTO,
-        availableTenants: [tenantDTO],
-      });
-    }
-  );
-
-  // 2. Login
+  // 1. Operator Login (public registration /register intentionally retired)
   fastify.post(
     '/login',
     {
@@ -310,182 +225,214 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (
       },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
-    const parseResult = LoginSchema.safeParse(request.body);
-    if (!parseResult.success) {
-      return reply.status(400).send({
-        error: {
-          code: ErrorCodes.VALIDATION_ERROR,
-          message: 'Invalid login input',
-          details: parseResult.error.issues.map((i) => ({
-            field: i.path.join('.'),
-            issue: i.message,
-          })),
-        },
+      // Fail-closed browser login origin policy in all environments (rejects untrusted or missing
+      // Origin and Referer with 403). Non-browser provisioning uses the out-of-band operator:bootstrap
+      // CLI rather than an HTTP login exception; integration tests explicitly supply trusted Origin.
+      if (!verifyAuthenticatedOrigin(request, reply, { requireHeader: true })) {
+        return;
+      }
+
+      const parseResult = LoginSchema.safeParse(request.body);
+      if (!parseResult.success) {
+        return reply.status(400).send({
+          error: {
+            code: ErrorCodes.VALIDATION_ERROR,
+            message: 'Invalid login input',
+            details: parseResult.error.issues.map((i) => ({
+              field: i.path.join('.'),
+              issue: i.message,
+            })),
+          },
+        });
+      }
+
+      const email = parseResult.data.email.trim().toLowerCase();
+      const { password } = parseResult.data;
+      const db = getDb();
+      const env = getEnv();
+
+      const [foundUser] = await db
+        .select()
+        .from(users)
+        .where(eq(users.email, email))
+        .limit(1);
+
+      const passwordHashToVerify = foundUser?.passwordHash ?? (await getDummyPasswordHash());
+      const valid = await verifyPassword(password, passwordHashToVerify);
+
+      if (!foundUser || !valid) {
+        await recordAdminAuditLog(db, {
+          actorUserId: foundUser?.id ?? null,
+          actorEmail: email,
+          action: 'auth.login_failed',
+          targetEntityType: 'user',
+          targetEntityId: foundUser?.id ?? null,
+          metadata: { reason: foundUser ? 'invalid_password' : 'unknown_email' },
+          ipAddress: request.clientIp ?? request.ip ?? null,
+        }).catch((err) => request.log.error(err, 'Failed to write login failure audit log'));
+
+        return reply.status(401).send({
+          error: {
+            code: ErrorCodes.INVALID_CREDENTIALS,
+            message: 'Invalid email or password',
+          },
+        });
+      }
+
+      if (!foundUser.isPlatformAdmin || !foundUser.isActive) {
+        await recordAdminAuditLog(db, {
+          actorUserId: foundUser.id,
+          actorEmail: foundUser.email,
+          action: 'auth.login_denied_non_operator',
+          targetEntityType: 'user',
+          targetEntityId: foundUser.id,
+          metadata: {
+            isPlatformAdmin: foundUser.isPlatformAdmin,
+            isActive: foundUser.isActive,
+          },
+          ipAddress: request.clientIp ?? request.ip ?? null,
+        }).catch((err) => request.log.error(err, 'Failed to write operator denial audit log'));
+
+        return reply.status(403).send({
+          error: {
+            code: ErrorCodes.FORBIDDEN,
+            message: 'Platform operator access required',
+          },
+        });
+      }
+
+      const allTenants = await db
+        .select()
+        .from(tenants)
+        .orderBy(asc(tenants.createdAt));
+
+      const primaryTenant = allTenants[0] ?? null;
+      const rawToken = generateSessionToken();
+      const tokenHash = hashSessionToken(rawToken);
+      const now = new Date();
+      const expiresAt = new Date(
+        now.getTime() + env.OPERATOR_SESSION_TTL_HOURS * 60 * 60 * 1000
+      );
+
+      await db.transaction(async (tx) => {
+        await tx.insert(sessions).values({
+          tokenHash,
+          userId: foundUser.id,
+          activeTenantId: primaryTenant?.id ?? null,
+          expiresAt,
+        });
+
+        await tx
+          .update(users)
+          .set({
+            lastLoginAt: now,
+            updatedAt: now,
+          })
+          .where(eq(users.id, foundUser.id));
+
+        await recordAdminAuditLog(tx, {
+          actorUserId: foundUser.id,
+          actorEmail: foundUser.email,
+          action: 'auth.login_success',
+          targetEntityType: 'user',
+          targetEntityId: foundUser.id,
+          metadata: { activeTenantId: primaryTenant?.id ?? null },
+          ipAddress: request.clientIp ?? request.ip ?? null,
+        });
+      });
+
+      setSessionCookie(reply, rawToken);
+
+      const userDTO = toUserDTO({
+        ...foundUser,
+        lastLoginAt: now,
+      });
+
+      const activeTenantDTO = primaryTenant ? toTenantDTO(primaryTenant) : null;
+      const availableTenants: TenantDTO[] = allTenants.map((t) => toTenantDTO(t));
+
+      return reply.status(200).send({
+        user: userDTO,
+        activeTenant: activeTenantDTO,
+        availableTenants,
       });
     }
+  );
 
-    const { email, password } = parseResult.data;
-    const db = getDb();
+  // 2. Logout current session
+  fastify.post(
+    '/logout',
+    { preHandler: [requirePlatformAdmin] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const db = getDb();
+      if (request.session) {
+        await db.delete(sessions).where(eq(sessions.tokenHash, request.session.tokenHash));
+      }
+      await recordAdminAuditLog(db, {
+        actorUserId: request.user!.id,
+        actorEmail: request.user!.email,
+        action: 'auth.logout',
+        targetEntityType: 'user',
+        targetEntityId: request.user!.id,
+        ipAddress: request.clientIp ?? request.ip ?? null,
+      }).catch((err) => request.log.error(err, 'Failed to write logout audit log'));
 
-    const [foundUser] = await db
-      .select()
-      .from(users)
-      .where(eq(users.email, email.toLowerCase()))
-      .limit(1);
-
-    if (!foundUser) {
-      return reply.status(401).send({
-        error: {
-          code: ErrorCodes.INVALID_CREDENTIALS,
-          message: 'Invalid email or password',
-        },
-      });
+      clearSessionCookie(reply);
+      return reply.status(200).send({ status: 'logged_out' });
     }
+  );
 
-    const valid = await verifyPassword(password, foundUser.passwordHash);
-    if (!valid) {
-      return reply.status(401).send({
-        error: {
-          code: ErrorCodes.INVALID_CREDENTIALS,
-          message: 'Invalid email or password',
-        },
-      });
+  // 3. Logout all sessions for current operator
+  fastify.post(
+    '/logout-all',
+    { preHandler: [requirePlatformAdmin] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const db = getDb();
+      await db.delete(sessions).where(eq(sessions.userId, request.user!.id));
+      await recordAdminAuditLog(db, {
+        actorUserId: request.user!.id,
+        actorEmail: request.user!.email,
+        action: 'auth.logout_all',
+        targetEntityType: 'user',
+        targetEntityId: request.user!.id,
+        ipAddress: request.clientIp ?? request.ip ?? null,
+      }).catch((err) => request.log.error(err, 'Failed to write logout-all audit log'));
+
+      clearSessionCookie(reply);
+      return reply.status(200).send({ status: 'logged_out_all' });
     }
-
-    // Get all tenant memberships for this user
-    const membershipsWithTenants = await db
-      .select({
-        membership: tenantMemberships,
-        tenant: tenants,
-      })
-      .from(tenantMemberships)
-      .innerJoin(tenants, eq(tenantMemberships.tenantId, tenants.id))
-      .where(eq(tenantMemberships.userId, foundUser.id));
-
-    if (membershipsWithTenants.length === 0) {
-      return reply.status(403).send({
-        error: {
-          code: ErrorCodes.FORBIDDEN,
-          message: 'User does not belong to any tenant organization',
-        },
-      });
-    }
-
-    const primaryTenant = membershipsWithTenants[0]!;
-    const rawToken = generateSessionToken();
-    const tokenHash = hashSessionToken(rawToken);
-    const expiresAt = new Date(Date.now() + AuthConstants.SESSION_TTL_DAYS * 24 * 60 * 60 * 1000);
-
-    // Create session record
-    await db.insert(sessions).values({
-      tokenHash,
-      userId: foundUser.id,
-      activeTenantId: primaryTenant.tenant.id,
-      expiresAt,
-    });
-
-    setSessionCookie(reply, rawToken);
-
-    const userDTO: UserDTO = {
-      id: foundUser.id,
-      email: foundUser.email,
-      fullName: foundUser.fullName,
-      isPlatformAdmin: foundUser.isPlatformAdmin,
-      createdAt: foundUser.createdAt.toISOString(),
-    };
-
-    const activeTenantDTO: TenantDTO = {
-      id: primaryTenant.tenant.id,
-      slug: primaryTenant.tenant.slug,
-      displayName: primaryTenant.tenant.displayName,
-      role: primaryTenant.membership.role as Role,
-      status: primaryTenant.tenant.status as TenantStatus,
-      brandColor: primaryTenant.tenant.brandColor,
-      logoUrl: primaryTenant.tenant.logoUrl,
-    };
-
-    const availableTenants: TenantDTO[] = membershipsWithTenants.map((m) => ({
-      id: m.tenant.id,
-      slug: m.tenant.slug,
-      displayName: m.tenant.displayName,
-      role: m.membership.role as Role,
-      status: m.tenant.status as TenantStatus,
-      brandColor: m.tenant.brandColor,
-      logoUrl: m.tenant.logoUrl,
-    }));
-
-    return reply.status(200).send({
-      user: userDTO,
-      activeTenant: activeTenantDTO,
-      availableTenants,
-    });
-  });
-
-  // 3. Logout
-  fastify.post('/logout', { preHandler: [requireAuth] }, async (request: FastifyRequest, reply: FastifyReply) => {
-    const db = getDb();
-    const env = getEnv();
-    if (request.session) {
-      await db.delete(sessions).where(eq(sessions.tokenHash, request.session.tokenHash));
-    }
-    reply.clearCookie(AuthConstants.COOKIE_NAME, {
-      path: '/',
-      domain: env.COOKIE_DOMAIN,
-      secure: env.COOKIE_SECURE,
-      sameSite: 'lax',
-    });
-    return reply.status(200).send({ status: 'logged_out' });
-  });
+  );
 
   // 4. Me
-  fastify.post('/me', { preHandler: [requireAuth] }, async (request: FastifyRequest, reply: FastifyReply) => {
-    return handleGetMe(request, reply);
-  });
-  fastify.get('/me', { preHandler: [requireAuth] }, async (request: FastifyRequest, reply: FastifyReply) => {
-    return handleGetMe(request, reply);
-  });
+  fastify.post(
+    '/me',
+    { preHandler: [requirePlatformAdmin] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      return handleGetMe(request, reply);
+    }
+  );
+  fastify.get(
+    '/me',
+    { preHandler: [requirePlatformAdmin] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      return handleGetMe(request, reply);
+    }
+  );
 };
 
 async function handleGetMe(request: FastifyRequest, reply: FastifyReply) {
   const db = getDb();
-  const userId = request.user!.id;
 
-  const membershipsWithTenants = await db
-    .select({
-      membership: tenantMemberships,
-      tenant: tenants,
-    })
-    .from(tenantMemberships)
-    .innerJoin(tenants, eq(tenantMemberships.tenantId, tenants.id))
-    .where(eq(tenantMemberships.userId, userId));
+  const allTenants = await db
+    .select()
+    .from(tenants)
+    .orderBy(asc(tenants.createdAt));
 
-  const availableTenants: TenantDTO[] = membershipsWithTenants.map((m) => ({
-    id: m.tenant.id,
-    slug: m.tenant.slug,
-    displayName: m.tenant.displayName,
-    role: m.membership.role as Role,
-    status: m.tenant.status as TenantStatus,
-    brandColor: m.tenant.brandColor,
-    logoUrl: m.tenant.logoUrl,
-  }));
-
-  const userDTO: UserDTO = {
-    id: request.user!.id,
-    email: request.user!.email,
-    fullName: request.user!.fullName,
-    isPlatformAdmin: request.user!.isPlatformAdmin,
-    createdAt: request.user!.createdAt.toISOString(),
-  };
-
-  const activeTenantDTO: TenantDTO = {
-    id: request.activeTenant!.id,
-    slug: request.activeTenant!.slug,
-    displayName: request.activeTenant!.displayName,
-    role: request.membership!.role,
-    status: request.activeTenant!.status,
-    brandColor: request.activeTenant!.brandColor,
-    logoUrl: request.activeTenant!.logoUrl,
-  };
+  const availableTenants: TenantDTO[] = allTenants.map((t) => toTenantDTO(t));
+  const userDTO = toUserDTO(request.user!);
+  const activeTenantDTO: TenantDTO | null = request.activeTenant
+    ? toTenantDTO(request.activeTenant, request.membership?.role ?? Roles.OWNER)
+    : null;
 
   return reply.status(200).send({
     user: userDTO,
