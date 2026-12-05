@@ -72,6 +72,10 @@ To guarantee zero lock-orphaning and reliable connection pooling, the backend re
 | `AI_PROVIDER` | Yes | `groq` |
 | `AI_MODEL` | Yes | `openai/gpt-oss-20b` |
 | `GROQ_API_KEY` | Yes | Production Groq API Key (`gsk_...`) |
+| `REQUIRE_PROXY_SECRET` | Optional | Defaults to `true` when `NODE_ENV=production` |
+| `ENABLE_PRIVATE_FEEDBACK_INGEST` | Optional | Defaults to `false` (rejects public feedback submissions while preserving legacy DB rows) |
+| `OPERATOR_SESSION_TTL_HOURS` | Optional | Defaults to `24` hours |
+| `DEFAULT_TENANT_AI_MONTHLY_QUOTA` | Optional | Defaults to `200` drafts per business per month |
 
 ### Cloudflare Pages (Frontend + Function Proxy)
 
@@ -91,8 +95,10 @@ To guarantee zero lock-orphaning and reliable connection pooling, the backend re
 ## 3. Operational Invariants
 
 1. **Proxy Authentication & Direct Access Rejection:**
-   In production (`NODE_ENV=production`), direct requests to `/api/*` on Render that do not contain a valid `X-Proxy-Secret` matching `INTERNAL_PROXY_SECRET` are rejected with `403 FORBIDDEN`. Only `/health` and `/ready` are exempt.
-2. **Session Advisory Lock Isolation:**
+   When `REQUIRE_PROXY_SECRET` is active (default `true` in `NODE_ENV=production`), direct requests on Render that do not contain a valid `X-Proxy-Secret` matching `INTERNAL_PROXY_SECRET` are rejected with `403 FORBIDDEN`. Only `/health` and `/ready` are exempt.
+2. **Fail-Closed Browser Login Origin Policy:**
+   `POST /api/v1/auth/login` strictly requires an allowed `Origin` (or `Referer` fallback) matching `PUBLIC_WEB_URL`, `ALLOWED_ORIGINS`, or the same host/scheme in all environments (missing/untrusted headers fail closed with `403 FORBIDDEN`). Non-browser operator provisioning uses the out-of-band CLI (`npm --prefix apps/backend run operator:bootstrap`).
+3. **Session Advisory Lock Isolation:**
    Migrations never execute against a pooled Neon connection. The dedicated single direct connection ensures that advisory locks are never orphaned across connection pool rotations.
-3. **Safe Liveness Probing:**
-   The scheduled warm-up worker strictly calls `/health`. It is prohibited from calling `/ready` to avoid waking Neon PostgreSQL during keep-alive pings.
+4. **Safe Liveness Probing & Frozen Warm-Up Config:**
+   The scheduled warm-up worker strictly calls `/health`. It is prohibited from calling `/ready` to avoid waking Neon PostgreSQL during keep-alive pings. Do not alter the deployed `workers/warmup` cron schedule or Worker configuration.
