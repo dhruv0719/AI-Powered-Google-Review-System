@@ -703,8 +703,131 @@ async function runPhysicalPostgresAiConcurrencyTests() {
       console.log('✔ PASS: Race 11 - Stale lease cleanup updated 0 rows; active lease owner preserved.\n');
     }
 
+    // --- TEST 12: Missing tenant_ai_usage_monthly Row Concurrent Quota Reservation Race ---
+    console.log('--- TEST 12: Missing tenant_ai_usage_monthly Row Concurrent Quota Reservation Race ---');
+    {
+      const { tenantId } = await createTestHierarchy();
+      await clientAdmin`
+        INSERT INTO subscriptions (tenant_id, plan, status, ai_monthly_quota)
+        VALUES (${tenantId}, 'pilot_free', 'active', 1)
+        ON CONFLICT (tenant_id) DO UPDATE SET ai_monthly_quota = 1;
+      `;
+      const monthKey = '2027-06';
+
+      const attemptReservation = async (conn: postgres.Sql, reservationId: string) => {
+        return await conn.begin(async (tx) => {
+          await tx`SELECT id FROM tenants WHERE id = ${tenantId} FOR SHARE;`;
+          await tx`
+            INSERT INTO tenant_ai_usage_monthly (tenant_id, month_key, drafts_generated, updated_at)
+            VALUES (${tenantId}, ${monthKey}, 0, clock_timestamp())
+            ON CONFLICT (tenant_id, month_key) DO NOTHING;
+          `;
+          const [usage] = await tx`
+            SELECT drafts_generated
+            FROM tenant_ai_usage_monthly
+            WHERE tenant_id = ${tenantId} AND month_key = ${monthKey}
+            FOR UPDATE;
+          `;
+          const [sub] = await tx`
+            SELECT ai_monthly_quota FROM subscriptions WHERE tenant_id = ${tenantId} FOR SHARE;
+          `;
+          const [{ active_count }] = await tx`
+            SELECT COUNT(*)::int AS active_count
+            FROM tenant_ai_quota_reservations
+            WHERE tenant_id = ${tenantId}
+              AND month_key = ${monthKey}
+              AND status = 'active'
+              AND expires_at > clock_timestamp();
+          `;
+          if (Number(usage.drafts_generated) + Number(active_count) >= Number(sub.ai_monthly_quota)) {
+            return { reserved: false };
+          }
+          await tx`
+            INSERT INTO tenant_ai_quota_reservations (id, tenant_id, month_key, status, expires_at)
+            VALUES (${reservationId}, ${tenantId}, ${monthKey}, 'active', clock_timestamp() + interval '30 seconds');
+          `;
+          return { reserved: true };
+        });
+      };
+
+      const [r1, r2] = await Promise.all([
+        attemptReservation(clientWorker1, crypto.randomUUID()),
+        attemptReservation(clientWorker2, crypto.randomUUID()),
+      ]);
+      const reservedCount = [r1, r2].filter((r) => r.reserved).length;
+      if (reservedCount !== 1) {
+        throw new Error(`TEST 12 FAILED: Expected exactly 1 reservation winner on missing usage row, got ${reservedCount}`);
+      }
+      console.log('✔ PASS: Race 12 - Concurrent missing usage-row reservations serialized strictly to quota=1.\n');
+    }
+
+    // --- TEST 13: Concurrent Recovery (FOR UPDATE SKIP LOCKED) vs Active Consumption ---
+    console.log('--- TEST 13: Concurrent Recovery (SKIP LOCKED) vs Active Consumption ---');
+    {
+      const { tenantId } = await createTestHierarchy();
+      await clientAdmin`
+        INSERT INTO subscriptions (tenant_id, plan, status, ai_monthly_quota)
+        VALUES (${tenantId}, 'pilot_free', 'active', 2);
+      `;
+      const monthKey = '2027-07';
+      await clientAdmin`
+        INSERT INTO tenant_ai_usage_monthly (tenant_id, month_key, drafts_generated)
+        VALUES (${tenantId}, ${monthKey}, 0);
+      `;
+      const activeId = crypto.randomUUID();
+      const expiredId = crypto.randomUUID();
+      await clientAdmin`
+        INSERT INTO tenant_ai_quota_reservations (id, tenant_id, month_key, status, expires_at)
+        VALUES
+          (${activeId}, ${tenantId}, ${monthKey}, 'active', clock_timestamp() + interval '30 seconds'),
+          (${expiredId}, ${tenantId}, ${monthKey}, 'active', clock_timestamp() - interval '10 seconds');
+      `;
+
+      const [consumeRes, recoverRes1, recoverRes2] = await Promise.all([
+        clientWorker1.begin(async (tx) => {
+          await tx`SELECT drafts_generated FROM tenant_ai_usage_monthly WHERE tenant_id = ${tenantId} AND month_key = ${monthKey} FOR UPDATE;`;
+          return tx`
+            UPDATE tenant_ai_quota_reservations
+            SET status = 'consumed', resolved_at = clock_timestamp()
+            WHERE id = ${activeId} AND tenant_id = ${tenantId} AND status = 'active' AND expires_at > clock_timestamp()
+            RETURNING id;
+          `;
+        }),
+        clientWorker2`
+          WITH candidates AS (
+            SELECT id FROM tenant_ai_quota_reservations
+            WHERE status = 'active' AND expires_at <= clock_timestamp()
+            ORDER BY id
+            FOR UPDATE SKIP LOCKED
+          )
+          UPDATE tenant_ai_quota_reservations r
+          SET status = 'expired', resolved_at = clock_timestamp()
+          FROM candidates WHERE r.id = candidates.id AND r.status = 'active'
+          RETURNING r.id;
+        `,
+        clientAdmin`
+          WITH candidates AS (
+            SELECT id FROM tenant_ai_quota_reservations
+            WHERE status = 'active' AND expires_at <= clock_timestamp()
+            ORDER BY id
+            FOR UPDATE SKIP LOCKED
+          )
+          UPDATE tenant_ai_quota_reservations r
+          SET status = 'expired', resolved_at = clock_timestamp()
+          FROM candidates WHERE r.id = candidates.id AND r.status = 'active'
+          RETURNING r.id;
+        `,
+      ]);
+
+      const totalRecovered = recoverRes1.length + recoverRes2.length;
+      if (consumeRes.length !== 1 || totalRecovered < 1) {
+        throw new Error(`TEST 13 FAILED: consume=${consumeRes.length}, totalRecovered=${totalRecovered}`);
+      }
+      console.log('✔ PASS: Race 13 - Concurrent settlement and SKIP LOCKED recovery executed without deadlock or double release.\n');
+    }
+
     console.log('================================================================');
-    console.log('ALL 11 PHYSICAL POSTGRESQL CONCURRENCY RACES PASSED SUCCESSFULLY');
+    console.log('ALL 13 PHYSICAL POSTGRESQL CONCURRENCY RACES PASSED SUCCESSFULLY');
     console.log('================================================================\n');
   } finally {
     await clientAdmin.end();

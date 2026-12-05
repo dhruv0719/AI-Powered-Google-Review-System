@@ -639,21 +639,39 @@ export async function recoverExpiredQuotaReservations(
 ): Promise<{ recoveredCount: number; recoveredIds: string[] }> {
   const result = options?.tenantId
     ? await db.execute(sql`
-        UPDATE tenant_ai_quota_reservations
+        WITH candidates AS (
+          SELECT id
+          FROM tenant_ai_quota_reservations
+          WHERE tenant_id = ${options.tenantId}
+            AND status = 'active'
+            AND expires_at <= clock_timestamp()
+          ORDER BY id
+          FOR UPDATE SKIP LOCKED
+        )
+        UPDATE tenant_ai_quota_reservations r
         SET status = 'expired',
             resolved_at = clock_timestamp()
-        WHERE tenant_id = ${options.tenantId}
-          AND status = 'active'
-          AND expires_at <= clock_timestamp()
-        RETURNING id;
+        FROM candidates
+        WHERE r.id = candidates.id
+          AND r.status = 'active'
+        RETURNING r.id;
       `)
     : await db.execute(sql`
-        UPDATE tenant_ai_quota_reservations
+        WITH candidates AS (
+          SELECT id
+          FROM tenant_ai_quota_reservations
+          WHERE status = 'active'
+            AND expires_at <= clock_timestamp()
+          ORDER BY id
+          FOR UPDATE SKIP LOCKED
+        )
+        UPDATE tenant_ai_quota_reservations r
         SET status = 'expired',
             resolved_at = clock_timestamp()
-        WHERE status = 'active'
-          AND expires_at <= clock_timestamp()
-        RETURNING id;
+        FROM candidates
+        WHERE r.id = candidates.id
+          AND r.status = 'active'
+        RETURNING r.id;
       `);
 
   const rows = result.rows || result;

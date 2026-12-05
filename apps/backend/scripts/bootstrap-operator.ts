@@ -1,6 +1,6 @@
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { AuthConstants } from '@review-system/shared';
 import { createDatabase, closeDatabase, type AppDatabase } from '../src/db/index.js';
@@ -27,6 +27,7 @@ const BootstrapOperatorInputSchema = z.object({
     .max(100, 'OPERATOR_NAME must not exceed 100 characters')
     .default('Platform Operator'),
   rotatePassword: z.boolean().optional().default(false),
+  replaceExisting: z.boolean().optional().default(false),
 });
 
 export interface BootstrapOperatorInput {
@@ -34,6 +35,7 @@ export interface BootstrapOperatorInput {
   password: string;
   fullName?: string;
   rotatePassword?: boolean;
+  replaceExisting?: boolean;
 }
 
 export interface BootstrapOperatorResult {
@@ -61,9 +63,39 @@ export async function bootstrapOperator(
     throw new Error(firstIssue);
   }
 
-  const { email, password, fullName, rotatePassword } = parsed.data;
+  const { email, password, fullName, rotatePassword, replaceExisting } = parsed.data;
 
   return await db.transaction(async (tx) => {
+    const activeAdmins = await tx
+      .select({ id: users.id, email: users.email })
+      .from(users)
+      .where(and(eq(users.isPlatformAdmin, true), eq(users.isActive, true)));
+
+    const otherActiveAdmins = activeAdmins.filter((a) => a.email !== email);
+    if (otherActiveAdmins.length > 0 && !replaceExisting) {
+      throw new Error(
+        `Active platform administrator "${otherActiveAdmins[0]!.email}" already exists. Refusing to create or promote additional privileged account "${email}" without explicit replaceExisting=true.`
+      );
+    }
+
+    if (otherActiveAdmins.length > 0 && replaceExisting) {
+      for (const prev of otherActiveAdmins) {
+        await tx
+          .update(users)
+          .set({ isPlatformAdmin: false, isActive: false, updatedAt: new Date() })
+          .where(eq(users.id, prev.id));
+        await tx.delete(sessions).where(eq(sessions.userId, prev.id));
+        await recordAdminAuditLog(tx, {
+          actorUserId: prev.id,
+          actorEmail: email,
+          action: 'operator.replaced',
+          targetEntityType: 'user',
+          targetEntityId: prev.id,
+          metadata: { previousEmail: prev.email, newEmail: email },
+        });
+      }
+    }
+
     const [existing] = await tx
       .select()
       .from(users)
@@ -167,6 +199,7 @@ async function runCli() {
   const password = process.env.OPERATOR_PASSWORD;
   const fullName = process.env.OPERATOR_NAME?.trim() || undefined;
   const rotatePassword = process.env.OPERATOR_ROTATE_PASSWORD === 'true';
+  const replaceExisting = process.env.OPERATOR_REPLACE_EXISTING === 'true';
 
   if (!email || !password) {
     throw new Error('OPERATOR_EMAIL and OPERATOR_PASSWORD environment variables are required.');
@@ -179,6 +212,7 @@ async function runCli() {
       password,
       fullName,
       rotatePassword,
+      replaceExisting,
     });
     console.log(
       `Operator bootstrap completed (${result.action}): id=${result.user.id}, email=${result.user.email}, active=${result.user.isActive}`
