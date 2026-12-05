@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { buildServer } from '../src/server.js';
 import { getEnv, resetEnv } from '../src/config/env.js';
 import { AuthConstants } from '@review-system/shared';
-import { createTestApp } from './setup.js';
+import { createTestApp, seedOperatorAndLogin } from './setup.js';
 
 describe('Phase 7.0.3 Pilot Security Remediation Tests', () => {
   const originalEnv = { ...process.env };
@@ -22,7 +22,7 @@ describe('Phase 7.0.3 Pilot Security Remediation Tests', () => {
       const server = buildServer();
       const response = await server.inject({
         method: 'OPTIONS',
-        url: '/api/v1/owner/tenants',
+        url: '/api/v1/admin/tenants',
         headers: {
           origin: 'http://localhost:5173',
           'access-control-request-method': 'GET',
@@ -37,7 +37,7 @@ describe('Phase 7.0.3 Pilot Security Remediation Tests', () => {
       const server = buildServer();
       const response = await server.inject({
         method: 'OPTIONS',
-        url: '/api/v1/owner/tenants',
+        url: '/api/v1/admin/tenants',
         headers: {
           origin: 'https://evil-attacker.com',
           'access-control-request-method': 'GET',
@@ -91,24 +91,13 @@ describe('Phase 7.0.3 Pilot Security Remediation Tests', () => {
     });
 
     it('clears merchant cookie on logout with matching path and options', async () => {
-      const { app } = await createTestApp();
+      const { app, db } = await createTestApp();
 
-      // Register a user to obtain a real session
-      const regRes = await app.inject({
-        method: 'POST',
-        url: '/api/v1/auth/register',
-        payload: {
-          email: `logout-test-${Date.now()}@example.com`,
-          password: 'Password123!',
-          fullName: 'Logout Tester',
-          businessName: 'Logout Cafe',
-        },
+      const { cookie: sessionCookie } = await seedOperatorAndLogin(app, db, {
+        email: `logout-test-${Date.now()}@example.com`,
+        password: 'OperatorPassword123!',
+        fullName: 'Logout Tester',
       });
-
-      expect(regRes.statusCode).toBe(201);
-      const cookies = regRes.cookies;
-      const sessionCookie = cookies.find((c) => c.name === AuthConstants.COOKIE_NAME);
-      expect(sessionCookie).toBeDefined();
 
       // Logout request with matching origin/host
       const logoutRes = await app.inject({
@@ -118,7 +107,7 @@ describe('Phase 7.0.3 Pilot Security Remediation Tests', () => {
           origin: 'http://localhost',
         },
         cookies: {
-          [AuthConstants.COOKIE_NAME]: sessionCookie!.value,
+          [AuthConstants.COOKIE_NAME]: sessionCookie,
         },
       });
 
@@ -192,6 +181,28 @@ describe('Phase 7.0.3 Pilot Security Remediation Tests', () => {
 
       const env = getEnv();
       expect(env.SESSION_SECRET).toBe('super-secret-session-key-must-be-at-least-32-chars-long!');
+    });
+
+    it('enforces x-proxy-secret outside production when REQUIRE_PROXY_SECRET=true while leaving /health exempt', async () => {
+      process.env.NODE_ENV = 'development';
+      process.env.INTERNAL_PROXY_SECRET = 'staging-proxy-secret-32-characters-min!';
+      process.env.REQUIRE_PROXY_SECRET = 'true';
+      resetEnv();
+
+      const server = buildServer();
+
+      const directApiRes = await server.inject({
+        method: 'GET',
+        url: '/api/v1/auth/me',
+      });
+      expect(directApiRes.statusCode).toBe(403);
+      expect(directApiRes.json().error.message).toContain('Direct API access without proxy identity');
+
+      const healthRes = await server.inject({
+        method: 'GET',
+        url: '/health',
+      });
+      expect(healthRes.statusCode).toBe(200);
     });
   });
 });

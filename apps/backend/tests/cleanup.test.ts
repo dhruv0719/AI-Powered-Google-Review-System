@@ -9,6 +9,9 @@ import {
   privateFeedback,
   services,
   privateFeedbackServices,
+  users,
+  sessions,
+  adminAuditLogs,
 } from '../src/drizzle/schema.js';
 import { sql, eq } from 'drizzle-orm';
 import { generateSessionToken, hashSessionToken } from '../src/utils/crypto.js';
@@ -591,5 +594,54 @@ describe('Data Retention & Background Cleanup Integration Tests', () => {
 
     // Clean up timers on shutdown
     stopCleanupJob();
+  });
+
+  it('9. should purge expired operator auth sessions while preserving active sessions and admin audit logs', async () => {
+    const [op] = await db
+      .insert(users)
+      .values({
+        email: 'cleanup-op@test.com',
+        passwordHash: '$argon2id$v=19$m=4096,t=2,p=1$fake$fake',
+        fullName: 'Cleanup Operator',
+        isPlatformAdmin: true,
+        isActive: true,
+      })
+      .returning();
+
+    const expiredTokenHash = hashSessionToken(generateSessionToken());
+    const activeTokenHash = hashSessionToken(generateSessionToken());
+
+    await db.insert(sessions).values([
+      {
+        tokenHash: expiredTokenHash,
+        userId: op!.id,
+        activeTenantId: null,
+        expiresAt: new Date(Date.now() - 60 * 60 * 1000),
+      },
+      {
+        tokenHash: activeTokenHash,
+        userId: op!.id,
+        activeTenantId: null,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+      },
+    ]);
+
+    await db.insert(adminAuditLogs).values({
+      actorUserId: op!.id,
+      actorEmail: op!.email,
+      action: 'operator.bootstrapped',
+      createdAt: new Date(Date.now() - 400 * 86400 * 1000),
+    });
+
+    const result = await runCleanupNow(db);
+    expect(result.deletedAuthSessions).toBe(1);
+
+    const remainingSessions = await db.select().from(sessions);
+    expect(remainingSessions).toHaveLength(1);
+    expect(remainingSessions[0]!.tokenHash).toBe(activeTokenHash);
+
+    // Audit trail is never purged by cleanup job
+    const audits = await db.select().from(adminAuditLogs);
+    expect(audits).toHaveLength(1);
   });
 });

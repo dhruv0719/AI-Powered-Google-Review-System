@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import crypto from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { FastifyInstance } from 'fastify';
-import { createTestApp } from './setup.js';
+import { createTestApp, seedTenantWithAdminAccess } from './setup.js';
 import {
   ErrorCodes,
   AuthConstants,
@@ -93,24 +93,18 @@ describe('Public AI Draft Generation Integration Tests (POST /api/v1/public/qr/:
   });
 
   async function setupActiveCampaign() {
-    // 1. Register owner
-    const regRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: `ai_owner_${Date.now()}_${Math.random().toString(36).substring(7)}@test.com`,
-        password: 'Password123!',
-        fullName: 'AI Test Owner',
-        businessName: 'Artisan Bistro',
-      },
+    // 1. Seed operator & tenant
+    const seeded = await seedTenantWithAdminAccess(app, db, {
+      email: `ai_owner_${Date.now()}_${Math.random().toString(36).substring(7)}@test.com`,
+      businessName: 'Artisan Bistro',
     });
-    const ownerCookie = regRes.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!.value;
-    const tenantId = regRes.json().activeTenant.id;
+    const ownerCookie = seeded.cookie;
+    const tenantId = seeded.tenantId;
 
     // 2. Create location with Google URL
     const locRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
       payload: {
@@ -125,7 +119,7 @@ describe('Public AI Draft Generation Integration Tests (POST /api/v1/public/qr/:
     // 3. Create service
     const srvRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
       payload: { name: 'Dinner Service' },
@@ -135,7 +129,7 @@ describe('Public AI Draft Generation Integration Tests (POST /api/v1/public/qr/:
     // 4. Create campaign
     const campRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
       payload: { name: 'Table 10 QR' },
@@ -1092,23 +1086,17 @@ describe('Public AI Draft Generation Integration Tests (POST /api/v1/public/qr/:
       });
       const rlApp = rateLimitedSetup.app;
 
-      // Register owner & campaign on this app instance
-      const regRes = await rlApp.inject({
-        method: 'POST',
-        url: '/api/v1/auth/register',
-        payload: {
-          email: `rl_owner_${Date.now()}@test.com`,
-          password: 'Password123!',
-          fullName: 'Rate Limit Owner',
-          businessName: 'Rate Limit Bistro',
-        },
+      // Seed operator & tenant on this app instance
+      const seeded = await seedTenantWithAdminAccess(rlApp, rateLimitedSetup.db, {
+        email: `rl_owner_${Date.now()}@test.com`,
+        businessName: 'Rate Limit Bistro',
       });
-      const ownerCookie = regRes.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!.value;
-      const tenantId = regRes.json().activeTenant.id;
+      const ownerCookie = seeded.cookie;
+      const tenantId = seeded.tenantId;
 
       const locRes = await rlApp.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
         payload: {
@@ -1122,7 +1110,7 @@ describe('Public AI Draft Generation Integration Tests (POST /api/v1/public/qr/:
 
       const srvRes = await rlApp.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
         payload: { name: 'RL Service' },
@@ -1131,7 +1119,7 @@ describe('Public AI Draft Generation Integration Tests (POST /api/v1/public/qr/:
 
       const campRes = await rlApp.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/campaigns`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/campaigns`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
         payload: { name: 'RL Campaign' },

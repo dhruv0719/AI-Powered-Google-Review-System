@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createTestApp } from './setup.js';
 import {
   tenants,
@@ -10,16 +10,24 @@ import { CustomerSessionConstants, ErrorCodes } from '@review-system/shared';
 import { generateSessionToken, hashSessionToken } from '../src/utils/crypto.js';
 import { generateCampaignCode } from '../src/utils/qr.js';
 import { suspendTenant } from '../src/utils/tenant_lifecycle.js';
+import { resetEnv } from '../src/config/env.js';
 import { eq } from 'drizzle-orm';
 
 describe('Tenant Suspension Concurrency & Canonical Locks', () => {
   let app: any;
   let db: any;
+  const originalEnv = { ...process.env };
 
   beforeEach(async () => {
+    resetEnv();
     const testSetup = await createTestApp();
     app = testSetup.app;
     db = testSetup.db;
+  });
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    resetEnv();
   });
 
   async function seedActiveTenantAndCampaign() {
@@ -80,7 +88,9 @@ describe('Tenant Suspension Concurrency & Canonical Locks', () => {
     expect(res.json().error.message).toBe('This service is currently unavailable.');
   });
 
-  it('3. should prevent feedback from committing after suspension has committed', async () => {
+  it('3. should prevent feedback from committing after suspension has committed when ingest flag is enabled', async () => {
+    process.env.ENABLE_PRIVATE_FEEDBACK_INGEST = 'true';
+    resetEnv();
     const { tenant, location, campaign } = await seedActiveTenantAndCampaign();
 
     // Customer obtains valid session prior to suspension

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createTestApp } from './setup.js';
 import {
   tenants,
@@ -10,12 +10,16 @@ import { CustomerSessionConstants, ErrorCodes } from '@review-system/shared';
 import { generateSessionToken, hashSessionToken } from '../src/utils/crypto.js';
 import { generateCampaignCode } from '../src/utils/qr.js';
 import { buildServer } from '../src/server.js';
+import { resetEnv } from '../src/config/env.js';
 
 describe('Public Rate Limiting & Proxy Verification Integration Tests', () => {
   let app: any;
   let db: any;
+  const originalEnv = { ...process.env };
 
   beforeEach(async () => {
+    process.env.ENABLE_PRIVATE_FEEDBACK_INGEST = 'true';
+    resetEnv();
     // Configure narrow rate limits for testing:
     // GET /qr/:code -> max 3
     // POST /qr/:code/sessions -> max 2
@@ -29,6 +33,11 @@ describe('Public Rate Limiting & Proxy Verification Integration Tests', () => {
     });
     app = testSetup.app;
     db = testSetup.db;
+  });
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    resetEnv();
   });
 
   async function seedCampaign() {

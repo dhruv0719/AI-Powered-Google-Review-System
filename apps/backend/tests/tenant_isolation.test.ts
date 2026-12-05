@@ -1,13 +1,26 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { createTestApp } from './setup.js';
 import { FastifyInstance } from 'fastify';
-import { ErrorCodes, AuthConstants, Roles } from '@review-system/shared';
-import { tenants, tenantMemberships, sessions } from '../src/drizzle/schema.js';
-import { eq, and } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
+import crypto from 'crypto';
+import { AuthConstants, CustomerSessionConstants, ErrorCodes, Roles } from '@review-system/shared';
+import {
+  sessions,
+  subscriptions,
+  tenantMemberships,
+  tenants,
+  users,
+} from '../src/drizzle/schema.js';
+import { verifyTenantOwner } from '../src/utils/tenant_auth.js';
+import {
+  createTestApp,
+  seedNonAdminUser,
+  seedOperatorAndLogin,
+  type TestDb,
+} from './setup.js';
 
-describe('Tenant Isolation & Multi-Tenancy Integration Tests', () => {
+describe('Operator Authorization & Multi-Tenant Resource Isolation Tests', () => {
   let app: FastifyInstance;
-  let db: any;
+  let db: TestDb;
 
   beforeEach(async () => {
     const testSetup = await createTestApp();
@@ -15,442 +28,443 @@ describe('Tenant Isolation & Multi-Tenancy Integration Tests', () => {
     db = testSetup.db;
   });
 
-  // Helper to register user and return cookie + body
-  async function registerUser(email: string, businessName: string) {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email,
-        password: 'Password123!',
-        fullName: 'Test User',
-        businessName,
-      },
+  it('1. allows operator to manage multiple tenants without requiring tenant_memberships rows', async () => {
+    const op = await seedOperatorAndLogin(app, db, {
+      email: 'solo-op@test.com',
+      password: 'OperatorPassword123!',
     });
-    const cookie = res.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!;
-    return { res, body: res.json(), cookie: cookie.value };
-  }
 
-  // 9. Tenant creation and owner membership
-  it('9. should assign owner role when user creates a new tenant', async () => {
-    const userA = await registerUser('owner_a@test.com', 'Shop A');
-
-    const res = await app.inject({
+    const t1Res = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
+      url: '/api/v1/admin/tenants',
       headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: userA.cookie },
-      payload: {
-        displayName: 'Shop A Secondary Branch',
-      },
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+      payload: { displayName: 'Tenant Alpha' },
     });
+    expect(t1Res.statusCode).toBe(201);
+    const t1 = t1Res.json();
+    expect(t1.status).toBe('active');
+    expect(t1.role).toBeUndefined();
 
-    expect(res.statusCode).toBe(201);
-    const body = res.json();
-    expect(body.displayName).toBe('Shop A Secondary Branch');
-    expect(body.role).toBe('owner');
-    expect(body.status).toBe('active');
-  });
-
-  // 10. One user belonging to multiple tenants
-  it('10. should allow one user to belong to multiple tenants and list them all', async () => {
-    const userA = await registerUser('multi@test.com', 'Tenant Alpha');
-
-    // Create a second tenant
-    await app.inject({
+    // Arbitrary external logoUrl must be rejected (brandColor-only policy)
+    const rejectLogoRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
+      url: '/api/v1/admin/tenants',
       headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: userA.cookie },
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
       payload: {
-        displayName: 'Tenant Beta',
+        displayName: 'Logo Rejected Biz',
+        logoUrl: 'https://evil.example.com/logo.svg',
       },
     });
+    expect(rejectLogoRes.statusCode).toBe(400);
+    expect(rejectLogoRes.json().error.code).toBe(ErrorCodes.VALIDATION_ERROR);
+    expect(t1.logoUrl).toBeUndefined();
+
+    const t2Res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/admin/tenants',
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+      payload: { displayName: 'Tenant Beta' },
+    });
+    expect(t2Res.statusCode).toBe(201);
+    const t2 = t2Res.json();
+
+    // Operator tenant management should NOT depend on tenant_memberships
+    expect(await db.select().from(tenantMemberships)).toHaveLength(0);
+
+    // Default AI monthly quota should be 200 per business
+    const subs = await db.select().from(subscriptions);
+    expect(subs).toHaveLength(2);
+    expect(subs.every((s) => s.aiMonthlyQuota === 200)).toBe(true);
 
     // List all tenants
     const listRes = await app.inject({
       method: 'GET',
-      url: '/api/v1/owner/tenants',
-      cookies: { [AuthConstants.COOKIE_NAME]: userA.cookie },
+      url: '/api/v1/admin/tenants',
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
     });
-
     expect(listRes.statusCode).toBe(200);
-    const tenantsList = listRes.json().tenants;
-    expect(tenantsList.length).toBe(2);
-    expect(tenantsList.map((t: any) => t.displayName)).toContain('Tenant Alpha');
-    expect(tenantsList.map((t: any) => t.displayName)).toContain('Tenant Beta');
-  });
+    expect(listRes.json().tenants).toHaveLength(2);
 
-  // 11. Unauthorized tenant access rejection (Switching & Access)
-  it('11. should reject unauthorized tenant switching if user is not a member', async () => {
-    const userA = await registerUser('user_a@test.com', 'Tenant of User A');
-    const userB = await registerUser('user_b@test.com', 'Tenant of User B');
-
-    const tenantBId = userB.body.activeTenant.id;
-
-    // User A tries to switch active tenant to User B's tenant
-    const switchRes = await app.inject({
-      method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantBId}/switch`,
+    // Direct path access without switching session works cleanly
+    const patchT2 = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/admin/tenants/${t2.id}`,
       headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: userA.cookie },
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+      payload: { displayName: 'Tenant Beta Updated' },
     });
+    expect(patchT2.statusCode).toBe(200);
+    expect(patchT2.json().displayName).toBe('Tenant Beta Updated');
 
-    expect(switchRes.statusCode).toBe(403);
-    expect(switchRes.json().error.code).toBe(ErrorCodes.FORBIDDEN);
-
-    // Verify User A's session is still on Tenant A
-    const meRes = await app.inject({
-      method: 'GET',
-      url: '/api/v1/auth/me',
-      cookies: { [AuthConstants.COOKIE_NAME]: userA.cookie },
-    });
-    expect(meRes.json().activeTenant.displayName).toBe('Tenant of User A');
-  });
-
-  // 12. Cross-tenant read prevention
-  it('12. should prevent User A from reading details of User B tenant', async () => {
-    const userA = await registerUser('alice@test.com', 'Alice Motors');
-    const userB = await registerUser('bob@test.com', 'Bob Car Spares');
-
-    const bobTenantId = userB.body.activeTenant.id;
-
-    // Alice tries to get Bob's tenant
-    const getRes = await app.inject({
-      method: 'GET',
-      url: `/api/v1/owner/tenants/${bobTenantId}`,
-      cookies: { [AuthConstants.COOKIE_NAME]: userA.cookie },
-    });
-
-    expect(getRes.statusCode).toBe(404);
-    expect(getRes.json().error.code).toBe(ErrorCodes.TENANT_NOT_FOUND);
-  });
-
-  // Tenant Suspension: Blocks access to affected tenant without invalidating user session
-  it('should block operations on a suspended tenant without revoking user session or other tenants', async () => {
-    const user = await registerUser('suspension_test@test.com', 'Tenant Good');
-
-    // Create second tenant
-    const secondTenantRes = await app.inject({
+    // Legacy /owner/tenants/* routes are retired (404)
+    const retiredSwitchRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
+      url: `/api/v1/owner/tenants/${t2.id}/switch`,
       headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+    });
+    expect(retiredSwitchRes.statusCode).toBe(404);
+    expect(t1.id).not.toBe(t2.id);
+  });
+
+  it('2. blocks unauthenticated and non-operator users across ALL management routes (401/403)', async () => {
+    const op = await seedOperatorAndLogin(app, db);
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/admin/tenants',
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+      payload: { displayName: 'Protected Biz' },
+    });
+    const tenantId = createRes.json().id;
+
+    const locRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
       payload: {
-        displayName: 'Tenant To Be Suspended',
+        name: 'Protected Branch',
+        googleReviewUrl: 'https://g.page/r/protected/review',
+        isPrimary: true,
       },
     });
-    const suspendedTenantId = secondTenantRes.json().id;
+    const locationId = locRes.json().id;
 
-    // Switch active tenant to second tenant
-    await app.inject({
-      method: 'POST',
-      url: `/api/v1/owner/tenants/${suspendedTenantId}/switch`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
+    // Seed a legacy non-admin owner user who even has a tenant_memberships 'owner' row AND a forged DB session
+    const legacyOwner = await seedNonAdminUser(db, {
+      email: 'legacy-owner-denied@test.com',
+      businessName: 'Protected Legacy Sub',
+      isPlatformAdmin: false,
+      isActive: true,
+      role: Roles.OWNER,
+      withSession: true,
     });
 
-    // Mark second tenant as suspended directly in DB (simulating admin action)
+    const targets = [
+      { method: 'GET' as const, url: '/api/v1/admin/overview' },
+      { method: 'GET' as const, url: '/api/v1/admin/usage' },
+      { method: 'GET' as const, url: '/api/v1/admin/audit-logs' },
+      { method: 'GET' as const, url: '/api/v1/admin/tenants' },
+      { method: 'POST' as const, url: '/api/v1/admin/tenants', payload: { displayName: 'Rogue' } },
+      { method: 'GET' as const, url: `/api/v1/admin/tenants/${tenantId}` },
+      { method: 'PATCH' as const, url: `/api/v1/admin/tenants/${tenantId}`, payload: { displayName: 'Hacked' } },
+      { method: 'POST' as const, url: `/api/v1/admin/tenants/${tenantId}/suspend` },
+      { method: 'POST' as const, url: `/api/v1/admin/tenants/${tenantId}/reactivate` },
+      { method: 'GET' as const, url: `/api/v1/admin/tenants/${tenantId}/subscription` },
+      { method: 'PATCH' as const, url: `/api/v1/admin/tenants/${tenantId}/subscription`, payload: { aiMonthlyQuota: 500 } },
+      { method: 'GET' as const, url: `/api/v1/admin/tenants/${tenantId}/usage` },
+      { method: 'GET' as const, url: `/api/v1/admin/tenants/${tenantId}/locations` },
+      { method: 'POST' as const, url: `/api/v1/admin/tenants/${tenantId}/locations`, payload: { name: 'Rogue Loc' } },
+      { method: 'GET' as const, url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services` },
+      { method: 'GET' as const, url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/campaigns` },
+      { method: 'GET' as const, url: `/api/v1/admin/tenants/${tenantId}/feedback` },
+      { method: 'GET' as const, url: '/api/v1/auth/me' },
+    ];
+
+    for (const target of targets) {
+      // Unauthenticated request -> 401
+      const unauthRes = await app.inject({
+        method: target.method,
+        url: target.url,
+        headers: target.method !== 'GET' ? { origin: 'http://localhost' } : undefined,
+        payload: target.payload,
+      });
+      expect(unauthRes.statusCode).toBe(401);
+
+      // Non-admin user presenting stale/forged session cookie -> 401 + session purged
+      const staleRes = await app.inject({
+        method: target.method,
+        url: target.url,
+        headers: target.method !== 'GET' ? { origin: 'http://localhost' } : undefined,
+        cookies: { [AuthConstants.COOKIE_NAME]: legacyOwner.sessionCookie! },
+        payload: target.payload,
+      });
+      expect(staleRes.statusCode).toBe(401);
+    }
+
+    // verifyTenantOwner also fails closed if invoked directly with a non-admin user ID
+    let capturedStatus = 0;
+    const mockReply: any = {
+      status(code: number) {
+        capturedStatus = code;
+        return this;
+      },
+      send() {
+        return this;
+      },
+    };
+    const ctx = await verifyTenantOwner(db, legacyOwner.user.id, legacyOwner.tenant!.id, mockReply);
+    expect(ctx).toBeNull();
+    expect(capturedStatus).toBe(403);
+  });
+
+  it('3. enforces strict resource-level isolation between managed tenants (cross-tenant location/service/campaign mismatch -> 404)', async () => {
+    const op = await seedOperatorAndLogin(app, db);
+
+    const tA = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/admin/tenants',
+        headers: { origin: 'http://localhost' },
+        cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+        payload: { displayName: 'Business A' },
+      })
+    ).json();
+
+    const tB = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/admin/tenants',
+        headers: { origin: 'http://localhost' },
+        cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+        payload: { displayName: 'Business B' },
+      })
+    ).json();
+
+    const locA = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/admin/tenants/${tA.id}/locations`,
+        headers: { origin: 'http://localhost' },
+        cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+        payload: {
+          name: 'Branch A',
+          googleReviewUrl: 'https://g.page/r/branch-a/review',
+        },
+      })
+    ).json();
+
+    // Attempting to access Branch A under Business B's tenantId returns 404 LOCATION_NOT_FOUND
+    const crossListServices = await app.inject({
+      method: 'GET',
+      url: `/api/v1/admin/tenants/${tB.id}/locations/${locA.id}/services`,
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+    });
+    expect(crossListServices.statusCode).toBe(404);
+    expect(crossListServices.json().error.code).toBe(ErrorCodes.LOCATION_NOT_FOUND);
+
+    const crossCreateCampaign = await app.inject({
+      method: 'POST',
+      url: `/api/v1/admin/tenants/${tB.id}/locations/${locA.id}/campaigns`,
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+      payload: { name: 'Cross Tenant Campaign' },
+    });
+    expect(crossCreateCampaign.statusCode).toBe(404);
+    expect(crossCreateCampaign.json().error.code).toBe(ErrorCodes.LOCATION_NOT_FOUND);
+
+    // Non-existent tenant UUID returns 404 TENANT_NOT_FOUND
+    const missingTenantRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/admin/tenants/${crypto.randomUUID()}`,
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+    });
+    expect(missingTenantRes.statusCode).toBe(404);
+    expect(missingTenantRes.json().error.code).toBe(ErrorCodes.TENANT_NOT_FOUND);
+  });
+
+  it('4. allows platform operator to inspect suspended tenants via verifyOperatorTenant while blocking public customer access', async () => {
+    const op = await seedOperatorAndLogin(app, db);
+
+    const goodTenant = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/admin/tenants',
+        headers: { origin: 'http://localhost' },
+        cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+        payload: { displayName: 'Tenant Good' },
+      })
+    ).json();
+
+    const suspendedTenant = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/admin/tenants',
+        headers: { origin: 'http://localhost' },
+        cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+        payload: { displayName: 'Tenant To Be Suspended' },
+      })
+    ).json();
+
+    const loc = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/admin/tenants/${suspendedTenant.id}/locations`,
+        headers: { origin: 'http://localhost' },
+        cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+        payload: {
+          name: 'Suspended Branch',
+          googleReviewUrl: 'https://g.page/r/susp-op/review',
+        },
+      })
+    ).json();
+
+    const camp = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/admin/tenants/${suspendedTenant.id}/locations/${loc.id}/campaigns`,
+        headers: { origin: 'http://localhost' },
+        cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+        payload: { name: 'Suspended QR' },
+      })
+    ).json();
+
     await db
       .update(tenants)
       .set({ status: 'suspended' })
-      .where(eq(tenants.id, suspendedTenantId));
+      .where(eq(tenants.id, suspendedTenant.id));
 
-    // Accessing suspended tenant details returns 403 TENANT_SUSPENDED
-    const accessRes = await app.inject({
+    // Operator management routes use verifyOperatorTenant and CAN inspect suspended businesses
+    const operatorInspectRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${suspendedTenantId}`,
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
+      url: `/api/v1/admin/tenants/${suspendedTenant.id}`,
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
     });
-    expect(accessRes.statusCode).toBe(403);
-    expect(accessRes.json().error.code).toBe(ErrorCodes.TENANT_SUSPENDED);
+    expect(operatorInspectRes.statusCode).toBe(200);
+    expect(operatorInspectRes.json().tenant.status).toBe('suspended');
 
-    // Crucial check: User session is still valid! User can switch back to Tenant Good
-    const goodTenantId = user.body.activeTenant.id;
-    const switchBackRes = await app.inject({
+    // Public customer routes REMAIN strictly blocked for suspended businesses
+    const publicQrRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/public/qr/${camp.code}`,
+    });
+    expect(publicQrRes.statusCode).toBe(403);
+    expect(publicQrRes.json().error.code).toBe(ErrorCodes.TENANT_SUSPENDED);
+
+    const publicSessionRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${goodTenantId}/switch`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
+      url: `/api/v1/public/qr/${camp.code}/sessions`,
+      headers: { origin: 'http://localhost:5173' },
     });
-    expect(switchBackRes.statusCode).toBe(200);
+    expect(publicSessionRes.statusCode).toBe(403);
+    expect(publicSessionRes.json().error.code).toBe(ErrorCodes.TENANT_SUSPENDED);
 
-    // Accessing Tenant Good succeeds cleanly
-    const goodAccess = await app.inject({
+    // verifyTenantOwner keeps blocking suspended tenants when active-only guard is invoked
+    let suspStatus = 0;
+    const mockSuspReply: any = {
+      status(code: number) {
+        suspStatus = code;
+        return this;
+      },
+      send() {
+        return this;
+      },
+    };
+    const ownerStrictCheck = await verifyTenantOwner(db, op.user.id, suspendedTenant.id, mockSuspReply);
+    expect(ownerStrictCheck).toBeNull();
+    expect(suspStatus).toBe(403);
+
+    const goodRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${goodTenantId}`,
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
+      url: `/api/v1/admin/tenants/${goodTenant.id}`,
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
     });
-    expect(goodAccess.statusCode).toBe(200);
-    expect(goodAccess.json().displayName).toBe('Tenant Good');
+    expect(goodRes.statusCode).toBe(200);
+    expect(goodRes.json().tenant.displayName).toBe('Tenant Good');
   });
 
-  // Multi-Tenant Switching: 1 user, 3 tenants, switching across all three
-  it('should support 1 user with 3 tenants, switching between all 3 seamlessly', async () => {
-    const user = await registerUser('three_tenants@test.com', 'Tenant 1');
-    const tenant1Id = user.body.activeTenant.id;
+  it('5. blocks public customer_session cookies from operator/auth endpoints (401 UNAUTHORIZED)', async () => {
+    const op = await seedOperatorAndLogin(app, db);
+    const tenant = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/admin/tenants',
+        headers: { origin: 'http://localhost' },
+        cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+        payload: { displayName: 'Public Isolation Bakery' },
+      })
+    ).json();
 
-    // Create Tenant 2
-    const t2Res = await app.inject({
+    const loc = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/admin/tenants/${tenant.id}/locations`,
+        headers: { origin: 'http://localhost' },
+        cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+        payload: {
+          name: 'Main Bakery',
+          googleReviewUrl: 'https://g.page/r/bakery/review',
+        },
+      })
+    ).json();
+
+    const camp = (
+      await app.inject({
+        method: 'POST',
+        url: `/api/v1/admin/tenants/${tenant.id}/locations/${loc.id}/campaigns`,
+        headers: { origin: 'http://localhost' },
+        cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+        payload: { name: 'Counter QR' },
+      })
+    ).json();
+
+    const custSessionRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
-      payload: { displayName: 'Tenant 2' },
+      url: `/api/v1/public/qr/${camp.code}/sessions`,
+      headers: { origin: 'http://localhost:5173' },
     });
-    const tenant2Id = t2Res.json().id;
+    const custCookie = custSessionRes.cookies.find(
+      (c) => c.name === CustomerSessionConstants.COOKIE_NAME
+    )!.value;
 
-    // Create Tenant 3
-    const t3Res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/owner/tenants',
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
-      payload: { displayName: 'Tenant 3' },
-    });
-    const tenant3Id = t3Res.json().id;
-
-    // List all 3 tenants
-    const listRes = await app.inject({
-      method: 'GET',
-      url: '/api/v1/owner/tenants',
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
-    });
-    expect(listRes.statusCode).toBe(200);
-    expect(listRes.json().tenants.length).toBe(3);
-
-    // Switch to Tenant 2
-    const switchTo2 = await app.inject({
-      method: 'POST',
-      url: `/api/v1/owner/tenants/${tenant2Id}/switch`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
-    });
-    expect(switchTo2.statusCode).toBe(200);
-    expect(switchTo2.json().activeTenant.displayName).toBe('Tenant 2');
-
-    // Verify GET /me reflects Tenant 2
-    const me2 = await app.inject({
-      method: 'GET',
-      url: '/api/v1/auth/me',
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
-    });
-    expect(me2.json().activeTenant.id).toBe(tenant2Id);
-
-    // Switch to Tenant 3
-    const switchTo3 = await app.inject({
-      method: 'POST',
-      url: `/api/v1/owner/tenants/${tenant3Id}/switch`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
-    });
-    expect(switchTo3.statusCode).toBe(200);
-    expect(switchTo3.json().activeTenant.displayName).toBe('Tenant 3');
-
-    // Switch back to Tenant 1
-    const switchTo1 = await app.inject({
-      method: 'POST',
-      url: `/api/v1/owner/tenants/${tenant1Id}/switch`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
-    });
-    expect(switchTo1.statusCode).toBe(200);
-    expect(switchTo1.json().activeTenant.displayName).toBe('Tenant 1');
-  });
-
-  // Membership Deletion / Cascade: Deleting tenant_memberships row cascades to sessions
-  it('should cascade session deletion when membership row is deleted via composite foreign key', async () => {
-    const user = await registerUser('cascade_test@test.com', 'Cascade Tenant');
-    const tenantId = user.body.activeTenant.id;
-    const userId = user.body.user.id;
-
-    // Verify session exists in DB
-    const [existingSession] = await db
-      .select()
-      .from(sessions)
-      .where(and(eq(sessions.userId, userId), eq(sessions.activeTenantId, tenantId)));
-    expect(existingSession).toBeDefined();
-
-    // Verify authenticated request works
-    const check1 = await app.inject({
-      method: 'GET',
-      url: '/api/v1/auth/me',
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
-    });
-    expect(check1.statusCode).toBe(200);
-
-    // Delete membership row in database
-    await db
-      .delete(tenantMemberships)
-      .where(and(eq(tenantMemberships.userId, userId), eq(tenantMemberships.tenantId, tenantId)));
-
-    // Verify composite foreign key CASCADE deleted the session row
-    const [cascadedSession] = await db
-      .select()
-      .from(sessions)
-      .where(and(eq(sessions.userId, userId), eq(sessions.activeTenantId, tenantId)));
-    expect(cascadedSession).toBeUndefined();
-
-    // Verify subsequent request with that session cookie is immediately rejected with 401 UNAUTHORIZED
-    const check2 = await app.inject({
-      method: 'GET',
-      url: '/api/v1/auth/me',
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
-    });
-    expect(check2.statusCode).toBe(401);
-    expect(check2.json().error.code).toBe(ErrorCodes.UNAUTHORIZED);
-  });
-
-  // Business Profile Updating & Isolation
-  it('should allow owner to update business display name and prevent unauthorized tenant edits', async () => {
-    const userA = await registerUser('tenant_profile_a@test.com', 'Initial Name A');
-    const userB = await registerUser('tenant_profile_b@test.com', 'Initial Name B');
-
-    const tenantAId = userA.body.activeTenant.id;
-    const tenantBId = userB.body.activeTenant.id;
-
-    // User A successfully updates their business name
-    const updateRes = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantAId}`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: userA.cookie },
-      payload: { displayName: 'Updated Business Name A' },
-    });
-    expect(updateRes.statusCode).toBe(200);
-    expect(updateRes.json().displayName).toBe('Updated Business Name A');
-
-    // User A attempts to update User B's business name -> 404
-    const tamperRes = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantBId}`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: userA.cookie },
-      payload: { displayName: 'Hacked Name B' },
-    });
-    expect(tamperRes.statusCode).toBe(404);
-    expect(tamperRes.json().error.code).toBe(ErrorCodes.TENANT_NOT_FOUND);
-  });
-
-  // Explicit OWNER Role Guard Regression Test
-  it('should reject owner operations when user is a tenant member with non-owner role (403 FORBIDDEN)', async () => {
-    const ownerUser = await registerUser('biz_owner@test.com', 'Owner Enterprise');
-    const staffUser = await registerUser('biz_staff@test.com', 'Staff Personal Workspace');
-
-    const enterpriseTenantId = ownerUser.body.activeTenant.id;
-    const staffUserId = staffUser.body.user.id;
-
-    // Simulate adding staffUser as a 'staff' member to Owner Enterprise in database
-    await db.insert(tenantMemberships).values({
-      userId: staffUserId,
-      tenantId: enterpriseTenantId,
-      role: Roles.STAFF,
-    });
-
-    // 1. Staff attempts GET /owner/tenants/:tenantId -> 403 FORBIDDEN
-    const getTenantRes = await app.inject({
-      method: 'GET',
-      url: `/api/v1/owner/tenants/${enterpriseTenantId}`,
-      cookies: { [AuthConstants.COOKIE_NAME]: staffUser.cookie },
-    });
-    expect(getTenantRes.statusCode).toBe(403);
-    expect(getTenantRes.json().error.code).toBe(ErrorCodes.FORBIDDEN);
-
-    // 2. Staff attempts PATCH /owner/tenants/:tenantId -> 403 FORBIDDEN
-    const patchTenantRes = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/owner/tenants/${enterpriseTenantId}`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: staffUser.cookie },
-      payload: { displayName: 'Staff Attempted Edit' },
-    });
-    expect(patchTenantRes.statusCode).toBe(403);
-    expect(patchTenantRes.json().error.code).toBe(ErrorCodes.FORBIDDEN);
-
-    // 3. Staff attempts GET /owner/tenants/:tenantId/locations -> 403 FORBIDDEN
-    const getLocRes = await app.inject({
-      method: 'GET',
-      url: `/api/v1/owner/tenants/${enterpriseTenantId}/locations`,
-      cookies: { [AuthConstants.COOKIE_NAME]: staffUser.cookie },
-    });
-    expect(getLocRes.statusCode).toBe(403);
-    expect(getLocRes.json().error.code).toBe(ErrorCodes.FORBIDDEN);
-
-    // 4. Staff attempts POST /owner/tenants/:tenantId/locations -> 403 FORBIDDEN
-    const postLocRes = await app.inject({
-      method: 'POST',
-      url: `/api/v1/owner/tenants/${enterpriseTenantId}/locations`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: staffUser.cookie },
-      payload: { name: 'Staff Unauthorized Branch' },
-    });
-    expect(postLocRes.statusCode).toBe(403);
-    expect(postLocRes.json().error.code).toBe(ErrorCodes.FORBIDDEN);
-
-    // 5. Verify the actual Owner can perform these operations successfully
-    const ownerLocRes = await app.inject({
-      method: 'POST',
-      url: `/api/v1/owner/tenants/${enterpriseTenantId}/locations`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: ownerUser.cookie },
-      payload: { name: 'Owner Authorized Branch' },
-    });
-    expect(ownerLocRes.statusCode).toBe(201);
-  });
-
-  // Path-Based Multi-Tenant Authorization Policy Regression Test
-  it('should allow multi-tenant owner to access any owned tenant via path parameter without switching active session context', async () => {
-    const user = await registerUser('multi_path_owner@test.com', 'Tenant Alpha Workspace');
-    const tenantAlphaId = user.body.activeTenant.id;
-
-    // Create a second tenant under same user (user is Owner of both)
-    const tBetaRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/owner/tenants',
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
-      payload: { displayName: 'Tenant Beta Workspace' },
-    });
-    const tenantBetaId = tBetaRes.json().id;
-
-    // Verify session activeTenantId is still Tenant Alpha
     const meRes = await app.inject({
       method: 'GET',
       url: '/api/v1/auth/me',
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
+      cookies: { [CustomerSessionConstants.COOKIE_NAME]: custCookie },
     });
-    expect(meRes.json().activeTenant.id).toBe(tenantAlphaId);
+    expect(meRes.statusCode).toBe(401);
 
-    // Directly access Tenant Beta locations WITHOUT switching activeTenantId in session
-    const betaLocListRes = await app.inject({
+    const adminTenantsRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantBetaId}/locations`,
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
+      url: '/api/v1/admin/tenants',
+      cookies: { [CustomerSessionConstants.COOKIE_NAME]: custCookie },
     });
-    expect(betaLocListRes.statusCode).toBe(200);
-    expect(Array.isArray(betaLocListRes.json().locations)).toBe(true);
+    expect(adminTenantsRes.statusCode).toBe(401);
+  });
 
-    // Create a location in Tenant Beta directly
-    const betaLocCreateRes = await app.inject({
-      method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantBetaId}/locations`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
-      payload: { name: 'Beta HQ Location' },
-    });
-    expect(betaLocCreateRes.statusCode).toBe(201);
-    expect(betaLocCreateRes.json().name).toBe('Beta HQ Location');
+  it('6. verifies post-0005 FK semantics: deleting tenant sets session.activeTenantId=NULL; deleting user cascades sessions', async () => {
+    const op = await seedOperatorAndLogin(app, db);
 
-    // Attempting to access an unrelated tenant returns non-disclosing 404
-    const unrelatedUser = await registerUser('unrelated@test.com', 'Unrelated Business');
-    const unrelatedTenantId = unrelatedUser.body.activeTenant.id;
+    const tenant = (
+      await app.inject({
+        method: 'POST',
+        url: '/api/v1/admin/tenants',
+        headers: { origin: 'http://localhost' },
+        cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+        payload: { displayName: 'Temporary Business' },
+      })
+    ).json();
 
-    const unauthorizedRes = await app.inject({
+    await db
+      .update(sessions)
+      .set({ activeTenantId: tenant.id })
+      .where(eq(sessions.userId, op.user.id));
+
+    // Deleting active tenant sets sessions.active_tenant_id = NULL without destroying operator session
+    await db.delete(tenants).where(eq(tenants.id, tenant.id));
+
+    const [sessionAfterTenantDelete] = await db
+      .select()
+      .from(sessions)
+      .where(eq(sessions.userId, op.user.id));
+    expect(sessionAfterTenantDelete).toBeDefined();
+    expect(sessionAfterTenantDelete!.activeTenantId).toBeNull();
+
+    const meAfterTenantDelete = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${unrelatedTenantId}/locations`,
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
+      url: '/api/v1/auth/me',
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
     });
-    expect(unauthorizedRes.statusCode).toBe(404);
-    expect(unauthorizedRes.json().error.code).toBe(ErrorCodes.TENANT_NOT_FOUND);
+    expect(meAfterTenantDelete.statusCode).toBe(200);
+    expect(meAfterTenantDelete.json().activeTenant).toBeNull();
+
+    // Deleting operator user cascades to delete their sessions
+    await db.delete(users).where(eq(users.id, op.user.id));
+    const sessionsAfterUserDelete = await db.select().from(sessions);
+    expect(sessionsAfterUserDelete).toHaveLength(0);
   });
 });

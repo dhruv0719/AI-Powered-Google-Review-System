@@ -1,5 +1,5 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { createTestApp } from './setup.js';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { createTestApp, seedTenantWithAdminAccess } from './setup.js';
 import { FastifyInstance } from 'fastify';
 import {
   ErrorCodes,
@@ -12,34 +12,37 @@ import {
   privateFeedbackServices,
   ephemeralSessions,
 } from '../src/drizzle/schema.js';
+import { resetEnv } from '../src/config/env.js';
 
 describe('Private Customer Feedback & Inbox Integration Tests', () => {
   let app: FastifyInstance;
   let db: any;
+  const originalEnv = { ...process.env };
 
   beforeEach(async () => {
+    process.env.ENABLE_PRIVATE_FEEDBACK_INGEST = 'true';
+    resetEnv();
     const testSetup = await createTestApp();
     app = testSetup.app;
     db = testSetup.db;
   });
 
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    resetEnv();
+  });
+
   async function setupCampaignWithServices() {
-    const regRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: `feedback_owner_${Date.now()}@test.com`,
-        password: 'Password123!',
-        fullName: 'Feedback Owner',
-        businessName: 'Gourmet Bistro',
-      },
+    const seeded = await seedTenantWithAdminAccess(app, db, {
+      email: `feedback_owner_${Date.now()}@test.com`,
+      businessName: 'Gourmet Bistro',
     });
-    const ownerCookie = regRes.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!.value;
-    const tenantId = regRes.json().activeTenant.id;
+    const ownerCookie = seeded.cookie;
+    const tenantId = seeded.tenantId;
 
     const locRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
       payload: {
@@ -53,7 +56,7 @@ describe('Private Customer Feedback & Inbox Integration Tests', () => {
 
     const s1Res = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
       payload: { name: 'Dinner Service' },
@@ -62,7 +65,7 @@ describe('Private Customer Feedback & Inbox Integration Tests', () => {
 
     const s2Res = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
       payload: { name: 'Wine Tasting' },
@@ -71,7 +74,7 @@ describe('Private Customer Feedback & Inbox Integration Tests', () => {
 
     const campRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
       payload: { name: 'Dinner Table Tent' },
@@ -227,7 +230,7 @@ describe('Private Customer Feedback & Inbox Integration Tests', () => {
     // Owner rotates campaign
     const rotateRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/campaigns/${campaign.id}/rotate`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/campaigns/${campaign.id}/rotate`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
     });
@@ -268,7 +271,7 @@ describe('Private Customer Feedback & Inbox Integration Tests', () => {
     // Owner revokes campaign
     await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/campaigns/${campaign.id}/revoke`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/campaigns/${campaign.id}/revoke`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
     });
@@ -286,7 +289,7 @@ describe('Private Customer Feedback & Inbox Integration Tests', () => {
     expect(res.json().error.code).toBe(ErrorCodes.CAMPAIGN_INACTIVE);
   });
 
-  it('7. should list feedback in owner inbox with filters and allow status transitions', async () => {
+  it('7. should expose historical feedback strictly read-only to the operator (PATCH/POST/DELETE return 404)', async () => {
     const { tenantId, campaign, ownerCookie } = await setupCampaignWithServices();
 
     // Create a feedback item
@@ -304,10 +307,10 @@ describe('Private Customer Feedback & Inbox Integration Tests', () => {
       },
     });
 
-    // Owner lists feedback
+    // Operator reads feedback with status filter
     const listRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/feedback?status=new`,
+      url: `/api/v1/admin/tenants/${tenantId}/feedback?status=new`,
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
     });
 
@@ -319,38 +322,23 @@ describe('Private Customer Feedback & Inbox Integration Tests', () => {
     expect(item.rating).toBe(4);
     expect(item.customerContact).toBe('0987654321');
 
-    // Owner updates status: new -> reviewed
-    const patchRes1 = await app.inject({
+    // Mutation endpoints on historical feedback are retired (strictly read-only -> 404)
+    const patchRes = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/feedback/${item.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/feedback/${item.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
       payload: { status: 'reviewed' },
     });
-    expect(patchRes1.statusCode).toBe(200);
-    expect(patchRes1.json().status).toBe('reviewed');
+    expect(patchRes.statusCode).toBe(404);
 
-    // Owner updates status: reviewed -> archived
-    const patchRes2 = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/feedback/${item.id}`,
+    const deleteRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/v1/admin/tenants/${tenantId}/feedback/${item.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
-      payload: { status: 'archived' },
     });
-    expect(patchRes2.statusCode).toBe(200);
-    expect(patchRes2.json().status).toBe('archived');
-
-    // Reopening an archived feedback is rejected
-    const patchRes3 = await app.inject({
-      method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/feedback/${item.id}`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
-      payload: { status: 'reviewed' },
-    });
-    expect(patchRes3.statusCode).toBe(400);
-    expect(patchRes3.json().error.code).toBe(ErrorCodes.INVALID_STATUS_TRANSITION);
+    expect(deleteRes.statusCode).toBe(404);
   });
 
   it('8. should reject feedback submission when session was issued for a different campaign code', async () => {
@@ -359,7 +347,7 @@ describe('Private Customer Feedback & Inbox Integration Tests', () => {
     // Create second campaign
     const camp2Res = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
       payload: { name: 'Second Stand' },
@@ -804,5 +792,79 @@ describe('Private Customer Feedback & Inbox Integration Tests', () => {
     // Total distinct rows in DB = 2
     const allDbFeedback = await db.select().from(privateFeedback);
     expect(allDbFeedback).toHaveLength(2);
+  });
+
+  it('19. DISABLED BY DEFAULT (ENABLE_PRIVATE_FEEDBACK_INGEST=false): rejects public submissions while preserving existing records and read-only operator access', async () => {
+    // Seed campaign and pre-existing historical feedback while enabled
+    const { tenantId, locationId, campaign, serviceIds, ownerCookie } = await setupCampaignWithServices();
+    const token1 = await issueCustomerSession(campaign.code);
+
+    const legacyRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/public/qr/${campaign.code}/feedback`,
+      headers: { origin: 'http://localhost:5173' },
+      cookies: { [CustomerSessionConstants.COOKIE_NAME]: token1 },
+      payload: {
+        rating: 2,
+        serviceIds: [serviceIds[0]],
+        feedbackText: 'Historical feedback recorded before cutover',
+        consentGiven: true,
+      },
+    });
+    expect(legacyRes.statusCode).toBe(201);
+
+    // Switch back to default disabled state (unset -> false)
+    delete process.env.ENABLE_PRIVATE_FEEDBACK_INGEST;
+    resetEnv();
+
+    const token2 = await issueCustomerSession(campaign.code);
+    const rejectedRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/public/qr/${campaign.code}/feedback`,
+      headers: { origin: 'http://localhost:5173' },
+      cookies: { [CustomerSessionConstants.COOKIE_NAME]: token2 },
+      payload: {
+        rating: 1,
+        feedbackText: 'Should be rejected when disabled',
+        consentGiven: true,
+      },
+    });
+    expect(rejectedRes.statusCode).toBe(403);
+    expect(rejectedRes.json().error.code).toBe(ErrorCodes.FEATURE_DISABLED);
+
+    // Explicit false also rejects cleanly and writes zero new rows
+    process.env.ENABLE_PRIVATE_FEEDBACK_INGEST = 'false';
+    resetEnv();
+
+    const rejectedExplicitRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/public/qr/${campaign.code}/feedback`,
+      headers: { origin: 'http://localhost:5173' },
+      cookies: { [CustomerSessionConstants.COOKIE_NAME]: token2 },
+      payload: {
+        rating: 3,
+        feedbackText: 'Also rejected when false',
+        consentGiven: true,
+      },
+    });
+    expect(rejectedExplicitRes.statusCode).toBe(403);
+    expect(rejectedExplicitRes.json().error.code).toBe(ErrorCodes.FEATURE_DISABLED);
+
+    // Pre-existing historical feedback stays intact and readable by operator
+    const allDbFeedback = await db.select().from(privateFeedback);
+    expect(allDbFeedback).toHaveLength(1);
+    expect(allDbFeedback[0].feedbackText).toBe('Historical feedback recorded before cutover');
+
+    const operatorReadRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/admin/tenants/${tenantId}/feedback`,
+      cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
+    });
+    expect(operatorReadRes.statusCode).toBe(200);
+    expect(operatorReadRes.json().feedback).toHaveLength(1);
+    expect(operatorReadRes.json().feedback[0].feedbackText).toBe(
+      'Historical feedback recorded before cutover'
+    );
+    expect(locationId).toBeTruthy();
   });
 });

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { createTestApp } from './setup.js';
+import { createTestApp, seedTenantWithAdminAccess } from './setup.js';
 import { FastifyInstance } from 'fastify';
 import {
   ErrorCodes,
@@ -23,24 +23,18 @@ describe('Public QR Resolution & Explicit Session Issuance Integration Tests', (
   });
 
   async function setupActiveCampaign() {
-    // 1. Register owner
-    const regRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: `owner_${Date.now()}@test.com`,
-        password: 'Password123!',
-        fullName: 'Test Owner',
-        businessName: 'The Artisan Bakery',
-      },
+    // 1. Seed operator & tenant
+    const seeded = await seedTenantWithAdminAccess(app, db, {
+      email: `owner_${Date.now()}@test.com`,
+      businessName: 'The Artisan Bakery',
     });
-    const cookie = regRes.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!.value;
-    const tenantId = regRes.json().activeTenant.id;
+    const cookie = seeded.cookie;
+    const tenantId = seeded.tenantId;
 
     // 2. Create location with Google URL
     const locRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
       payload: {
@@ -56,7 +50,7 @@ describe('Public QR Resolution & Explicit Session Issuance Integration Tests', (
     // 3. Create active service
     await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
       payload: {
@@ -68,7 +62,7 @@ describe('Public QR Resolution & Explicit Session Issuance Integration Tests', (
     // 4. Create campaign
     const campRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
       payload: {
@@ -139,7 +133,7 @@ describe('Public QR Resolution & Explicit Session Issuance Integration Tests', (
     // Pause campaign
     await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/campaigns/${campaign.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/campaigns/${campaign.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
       payload: { status: 'inactive' },

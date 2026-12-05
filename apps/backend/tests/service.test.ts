@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { createTestApp } from './setup.js';
+import { createTestApp, seedTenantWithAdminAccess } from './setup.js';
 import { FastifyInstance } from 'fastify';
 import { ErrorCodes, AuthConstants, ServiceDTO } from '@review-system/shared';
 import { tenants } from '../src/drizzle/schema.js';
@@ -15,25 +15,17 @@ describe('Service Catalogue Management Integration Tests', () => {
     db = testSetup.db;
   });
 
-  // Helper to register user and create a primary location
+  // Helper to provision operator session, managed tenant, and primary location
   async function setupUserAndLocation(email: string, businessName: string) {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email,
-        password: 'Password123!',
-        fullName: 'Service Owner',
-        businessName,
-      },
+    const { cookie, tenantId } = await seedTenantWithAdminAccess(app, db, {
+      email,
+      businessName,
     });
-    const cookie = res.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!.value;
-    const tenantId = res.json().activeTenant.id;
 
     // Create location
     const locRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
       payload: { name: 'Main Service Center' },
@@ -53,7 +45,7 @@ describe('Service Catalogue Management Integration Tests', () => {
 
     const res = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
       payload: {
@@ -83,7 +75,7 @@ describe('Service Catalogue Management Integration Tests', () => {
     // Create services with varying display orders
     await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
       payload: { name: 'Service Order 10', displayOrder: 10 },
@@ -91,7 +83,7 @@ describe('Service Catalogue Management Integration Tests', () => {
 
     await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
       payload: { name: 'Service Order 1', displayOrder: 1 },
@@ -99,7 +91,7 @@ describe('Service Catalogue Management Integration Tests', () => {
 
     await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
       payload: { name: 'Service Order 5', displayOrder: 5 },
@@ -107,7 +99,7 @@ describe('Service Catalogue Management Integration Tests', () => {
 
     const listRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
     });
 
@@ -129,7 +121,7 @@ describe('Service Catalogue Management Integration Tests', () => {
     const created = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: cookie },
         payload: { name: 'Brake Inspection', displayOrder: 2 },
@@ -139,7 +131,7 @@ describe('Service Catalogue Management Integration Tests', () => {
     // Update details
     const patchRes = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services/${created.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services/${created.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
       payload: {
@@ -155,7 +147,7 @@ describe('Service Catalogue Management Integration Tests', () => {
     // Soft-deactivate
     const deactRes = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services/${created.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services/${created.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
       payload: { isActive: false },
@@ -167,7 +159,7 @@ describe('Service Catalogue Management Integration Tests', () => {
     // Verify active filter omits deactivated service
     const activeList = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services?status=active`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services?status=active`,
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
     });
     expect(activeList.json().services).toHaveLength(0);
@@ -175,7 +167,7 @@ describe('Service Catalogue Management Integration Tests', () => {
     // Verify all filter includes it
     const allList = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services?status=all`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services?status=all`,
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
     });
     expect(allList.json().services).toHaveLength(1);
@@ -191,7 +183,7 @@ describe('Service Catalogue Management Integration Tests', () => {
     const serviceB = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${userB.tenantId}/locations/${userB.locationId}/services`,
+        url: `/api/v1/admin/tenants/${userB.tenantId}/locations/${userB.locationId}/services`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: userB.cookie },
         payload: { name: 'Bob Private Service' },
@@ -201,7 +193,7 @@ describe('Service Catalogue Management Integration Tests', () => {
     // Alice attempts to access User B's service -> 404
     const getRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${userA.tenantId}/locations/${userA.locationId}/services/${serviceB.id}`,
+      url: `/api/v1/admin/tenants/${userA.tenantId}/locations/${userA.locationId}/services/${serviceB.id}`,
       cookies: { [AuthConstants.COOKIE_NAME]: userA.cookie },
     });
     expect(getRes.statusCode).toBe(404);
@@ -210,7 +202,7 @@ describe('Service Catalogue Management Integration Tests', () => {
     // Alice attempts to PATCH User B's service -> 404
     const patchRes = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${userA.tenantId}/locations/${userA.locationId}/services/${serviceB.id}`,
+      url: `/api/v1/admin/tenants/${userA.tenantId}/locations/${userA.locationId}/services/${serviceB.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: userA.cookie },
       payload: { name: 'Alice Tampered Name' },
@@ -219,34 +211,55 @@ describe('Service Catalogue Management Integration Tests', () => {
     expect(patchRes.json().error.code).toBe(ErrorCodes.SERVICE_NOT_FOUND);
   });
 
-  // 5. Tenant suspension enforcement
-  it('5. should block all service operations on a suspended tenant with 403 TENANT_SUSPENDED', async () => {
+  // 5. Operator inspection allowed for suspended tenant via verifyOperatorLocation while public access stays blocked
+  it('5. should allow platform operator service inspection on a suspended tenant while keeping public QR blocked', async () => {
     const { cookie, tenantId, locationId } = await setupUserAndLocation(
       'svc_susp@test.com',
       'Suspended Garage'
     );
 
+    const svcBefore = await app.inject({
+      method: 'POST',
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: cookie },
+      payload: { name: 'Diagnostics' },
+    });
+    expect(svcBefore.statusCode).toBe(201);
+
+    await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}`,
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: cookie },
+      payload: { googleReviewUrl: 'https://g.page/r/garage/review' },
+    });
+    const campRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/campaigns`,
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: cookie },
+      payload: { name: 'Service QR' },
+    });
+
     // Suspend tenant in DB
     await db.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, tenantId));
 
-    // Attempt to create service -> 403
-    const createRes = await app.inject({
-      method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: cookie },
-      payload: { name: 'Blocked Service' },
-    });
-    expect(createRes.statusCode).toBe(403);
-    expect(createRes.json().error.code).toBe(ErrorCodes.TENANT_SUSPENDED);
-
-    // Attempt to list services -> 403
+    // Operator CAN list services to inspect suspended account
     const listRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${locationId}/services`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
     });
-    expect(listRes.statusCode).toBe(403);
-    expect(listRes.json().error.code).toBe(ErrorCodes.TENANT_SUSPENDED);
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json().services).toHaveLength(1);
+
+    // Public QR remains strictly blocked with 403 TENANT_SUSPENDED
+    const pubRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/public/qr/${campRes.json().code}`,
+    });
+    expect(pubRes.statusCode).toBe(403);
+    expect(pubRes.json().error.code).toBe(ErrorCodes.TENANT_SUSPENDED);
   });
 });

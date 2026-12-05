@@ -37,6 +37,7 @@ describe('Proxy Identity Assertion & Rate-Limit Remediation Tests (Phase 8.4.5.2
   beforeEach(async () => {
     process.env.INTERNAL_PROXY_SECRET = TEST_PROXY_SECRET;
     process.env.ENABLE_AI_ASSISTANT = 'true';
+    process.env.ENABLE_PRIVATE_FEEDBACK_INGEST = 'true';
     resetEnv();
 
     const mockAiProvider = new MockAiProvider();

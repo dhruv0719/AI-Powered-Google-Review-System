@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { createTestApp } from './setup.js';
+import { createTestApp, seedTenantWithAdminAccess } from './setup.js';
 import { FastifyInstance } from 'fastify';
 import { ErrorCodes, AuthConstants, LocationDTO } from '@review-system/shared';
 import { tenants } from '../src/drizzle/schema.js';
@@ -15,20 +15,9 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     db = testSetup.db;
   });
 
-  // Helper to register user
+  // Helper to provision operator session and create a managed tenant
   async function registerUser(email: string, businessName: string) {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email,
-        password: 'Password123!',
-        fullName: 'Test Owner',
-        businessName,
-      },
-    });
-    const cookie = res.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!;
-    return { res, body: res.json(), cookie: cookie.value };
+    return seedTenantWithAdminAccess(app, db, { email, businessName });
   }
 
   // 1. Zero locations initially
@@ -38,7 +27,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
 
     const res = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
 
@@ -53,7 +42,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
 
     const res = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: {
@@ -85,7 +74,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Loc 1: Automatically primary
     const loc1Res = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { name: 'Branch Alpha' },
@@ -95,7 +84,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Loc 2: Explicitly created as primary
     const loc2Res = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { name: 'Branch Beta', isPrimary: true },
@@ -106,7 +95,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Verify Loc 1 is now demoted to false
     const loc1Check = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc1Id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc1Id}`,
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
     expect(loc1Check.json().isPrimary).toBe(false);
@@ -120,7 +109,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     const loc1 = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
         payload: { name: 'Branch 1' },
@@ -130,7 +119,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     const loc2 = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
         payload: { name: 'Branch 2', isPrimary: false },
@@ -143,7 +132,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Switch primary to Branch 2
     const switchRes = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc2.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc2.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { isPrimary: true },
@@ -155,7 +144,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Verify Branch 1 is now false
     const check1 = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc1.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc1.id}`,
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
     expect(check1.json().isPrimary).toBe(false);
@@ -169,7 +158,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     const loc1 = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
         payload: { name: 'Primary Only' },
@@ -178,7 +167,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
 
     const res = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc1.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc1.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { isPrimary: false },
@@ -196,7 +185,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     const loc1 = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
         payload: { name: 'Active Branch' },
@@ -206,7 +195,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     const loc2 = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
         payload: { name: 'Branch to Deactivate' },
@@ -216,7 +205,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Deactivate Loc 2
     await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc2.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc2.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { isActive: false },
@@ -225,7 +214,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Attempt to promote inactive Loc 2 to primary
     const res = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc2.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc2.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { isPrimary: true },
@@ -243,7 +232,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     const loc1 = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
         payload: { name: 'Sole Location' },
@@ -252,7 +241,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
 
     const res = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc1.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc1.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { isActive: false },
@@ -270,7 +259,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     const loc1 = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
         payload: { name: 'Branch 1 (Primary)' },
@@ -280,7 +269,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     const loc2 = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
         payload: { name: 'Branch 2 (Secondary)' },
@@ -290,7 +279,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Attempt 1: Deactivate without newPrimaryLocationId -> Rejected
     const missingRes = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc1.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc1.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { isActive: false },
@@ -301,7 +290,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Attempt 2: Deactivate with self as replacement -> Rejected
     const selfRes = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc1.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc1.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { isActive: false, newPrimaryLocationId: loc1.id },
@@ -312,7 +301,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Attempt 3: Deactivate with valid replacement (loc2) -> Atomically succeeds
     const validRes = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc1.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc1.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { isActive: false, newPrimaryLocationId: loc2.id },
@@ -324,7 +313,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Verify loc2 is now primary
     const loc2Check = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc2.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc2.id}`,
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
     expect(loc2Check.json().isPrimary).toBe(true);
@@ -339,7 +328,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     const loc1 = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
         payload: { name: 'Active Branch' },
@@ -349,7 +338,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     const loc2 = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${tenantId}/locations`,
+        url: `/api/v1/admin/tenants/${tenantId}/locations`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
         payload: { name: 'Branch To Deactivate' },
@@ -359,7 +348,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Deactivate loc2
     await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc2.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc2.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { isActive: false },
@@ -368,7 +357,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Query active only
     const activeRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations?status=active`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations?status=active`,
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
     expect(activeRes.json().locations).toHaveLength(1);
@@ -377,7 +366,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Query inactive only
     const inactiveRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations?status=inactive`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations?status=inactive`,
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
     expect(inactiveRes.json().locations).toHaveLength(1);
@@ -386,7 +375,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Query all
     const allRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations?status=all`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations?status=all`,
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
     expect(allRes.json().locations).toHaveLength(2);
@@ -400,7 +389,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     const locB = (
       await app.inject({
         method: 'POST',
-        url: `/api/v1/owner/tenants/${userB.body.activeTenant.id}/locations`,
+        url: `/api/v1/admin/tenants/${userB.body.activeTenant.id}/locations`,
         headers: { origin: 'http://localhost' },
         cookies: { [AuthConstants.COOKIE_NAME]: userB.cookie },
         payload: { name: 'Bob Main Branch' },
@@ -410,7 +399,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Alice attempts to GET Bob's location under Alice's tenant ID -> 404
     const getRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${userA.body.activeTenant.id}/locations/${locB.id}`,
+      url: `/api/v1/admin/tenants/${userA.body.activeTenant.id}/locations/${locB.id}`,
       cookies: { [AuthConstants.COOKIE_NAME]: userA.cookie },
     });
     expect(getRes.statusCode).toBe(404);
@@ -419,7 +408,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Alice attempts to PATCH Bob's location under Alice's tenant ID -> 404
     const patchRes = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${userA.body.activeTenant.id}/locations/${locB.id}`,
+      url: `/api/v1/admin/tenants/${userA.body.activeTenant.id}/locations/${locB.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: userA.cookie },
       payload: { name: 'Hacked by Alice' },
@@ -436,7 +425,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Insecure HTTP
     const httpRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: {
@@ -450,7 +439,7 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     // Phishing Domain
     const phishRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: {
@@ -462,32 +451,50 @@ describe('Location Management & Primary Invariant Integration Tests', () => {
     expect(phishRes.json().error.code).toBe(ErrorCodes.VALIDATION_ERROR);
   });
 
-  // 12. Tenant suspension enforcement
-  it('12. should block all location operations on a suspended tenant with 403 TENANT_SUSPENDED', async () => {
+  // 12. Operator inspection allowed for suspended tenant via verifyOperatorTenant while public access stays blocked
+  it('12. should allow platform operator location inspection on a suspended tenant while keeping public routes blocked', async () => {
     const user = await registerUser('loc_susp@test.com', 'Suspended Shop');
     const tenantId = user.body.activeTenant.id;
+
+    // Create active location + campaign first
+    const initLocRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
+      payload: {
+        name: 'Initial Branch',
+        googleReviewUrl: 'https://g.page/r/loc-susp/review',
+      },
+    });
+    expect(initLocRes.statusCode).toBe(201);
+    const campRes = await app.inject({
+      method: 'POST',
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${initLocRes.json().id}/campaigns`,
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
+      payload: { name: 'Stand QR' },
+    });
+    expect(campRes.statusCode).toBe(201);
 
     // Suspend tenant directly in DB
     await db.update(tenants).set({ status: 'suspended' }).where(eq(tenants.id, tenantId));
 
-    // Attempt to create location -> 403
-    const createRes = await app.inject({
-      method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
-      headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
-      payload: { name: 'Blocked Branch' },
-    });
-    expect(createRes.statusCode).toBe(403);
-    expect(createRes.json().error.code).toBe(ErrorCodes.TENANT_SUSPENDED);
-
-    // Attempt to list locations -> 403
+    // Platform operator CAN still list and manage locations for suspended businesses
     const listRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
-    expect(listRes.statusCode).toBe(403);
-    expect(listRes.json().error.code).toBe(ErrorCodes.TENANT_SUSPENDED);
+    expect(listRes.statusCode).toBe(200);
+    expect(listRes.json().locations).toHaveLength(1);
+
+    // Public QR remains strictly blocked with 403 TENANT_SUSPENDED
+    const pubRes = await app.inject({
+      method: 'GET',
+      url: `/api/v1/public/qr/${campRes.json().code}`,
+    });
+    expect(pubRes.statusCode).toBe(403);
+    expect(pubRes.json().error.code).toBe(ErrorCodes.TENANT_SUSPENDED);
   });
 });

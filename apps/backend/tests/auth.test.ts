@@ -1,14 +1,21 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { createTestApp } from './setup.js';
 import { FastifyInstance } from 'fastify';
-import { ErrorCodes, AuthConstants } from '@review-system/shared';
-import { users, sessions } from '../src/drizzle/schema.js';
 import { eq } from 'drizzle-orm';
+import { AuthConstants, ErrorCodes } from '@review-system/shared';
+import { adminAuditLogs, sessions, tenants, users } from '../src/drizzle/schema.js';
 import { verifyPassword } from '../src/utils/crypto.js';
+import { bootstrapOperator } from '../scripts/bootstrap-operator.js';
+import {
+  createTestApp,
+  seedNonAdminUser,
+  seedOperatorAndLogin,
+  seedTenantWithAdminAccess,
+  type TestDb,
+} from './setup.js';
 
-describe('Authentication & Session Integration Tests', () => {
+describe('Operator Authentication & Session Integration Tests', () => {
   let app: FastifyInstance;
-  let db: any;
+  let db: TestDb;
 
   beforeEach(async () => {
     const testSetup = await createTestApp();
@@ -16,307 +23,423 @@ describe('Authentication & Session Integration Tests', () => {
     db = testSetup.db;
   });
 
-  // 1. Successful registration
-  it('1. should successfully register a new user, tenant, membership and subscription', async () => {
+  it('1. disables public POST /api/v1/auth/register (404) and creates zero DB records', async () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/register',
       payload: {
-        email: 'owner@example.com',
+        email: 'selfserve@example.com',
         password: 'Password123!',
-        fullName: 'Jane Owner',
-        businessName: 'Apex Car Fitting',
+        fullName: 'Self Serve',
+        businessName: 'Forbidden Signup Ltd',
       },
     });
 
-    expect(res.statusCode).toBe(201);
-    const body = res.json();
+    expect(res.statusCode).toBe(404);
 
-    expect(body.user.email).toBe('owner@example.com');
-    expect(body.user.fullName).toBe('Jane Owner');
-    expect(body.user.isPlatformAdmin).toBe(false);
-    expect(body.user).not.toHaveProperty('passwordHash');
-
-    expect(body.activeTenant.displayName).toBe('Apex Car Fitting');
-    expect(body.activeTenant.role).toBe('owner');
-    expect(body.activeTenant.status).toBe('active');
-
-    // Cookie & 7-day session verification
-    const cookies = res.cookies;
-    const sessionCookie = cookies.find((c) => c.name === AuthConstants.COOKIE_NAME);
-    expect(sessionCookie).toBeDefined();
-    expect(sessionCookie?.httpOnly).toBe(true);
-    expect(sessionCookie?.maxAge).toBe(7 * 24 * 60 * 60); // 7 days in seconds
-
-    // Database session expiration verification (7 days from now)
-    const [dbSession] = await db.select().from(sessions);
-    expect(dbSession).toBeDefined();
-    const expectedExpiry = Date.now() + 7 * 24 * 60 * 60 * 1000;
-    const actualExpiry = new Date(dbSession.expiresAt).getTime();
-    expect(Math.abs(actualExpiry - expectedExpiry)).toBeLessThan(15000); // within 15 seconds
+    const allUsers = await db.select().from(users);
+    const allTenants = await db.select().from(tenants);
+    const allSessions = await db.select().from(sessions);
+    expect(allUsers).toHaveLength(0);
+    expect(allTenants).toHaveLength(0);
+    expect(allSessions).toHaveLength(0);
   });
 
-  // 2. Duplicate email rejection
-  it('2. should reject duplicate email registration with 409 DUPLICATE_EMAIL', async () => {
-    // First registration
-    await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: 'duplicate@example.com',
-        password: 'Password123!',
-        fullName: 'First Owner',
-        businessName: 'Business One',
-      },
+  it('2. allows active operator to log in even with 0 tenants and 0 memberships, setting 24h cookie and audit log', async () => {
+    const boot = await bootstrapOperator(db as any, {
+      email: 'Founder@Platform.TEST',
+      password: 'VeryStrongOperatorPass123!',
+      fullName: 'Solo Founder',
     });
+    expect(boot.action).toBe('created');
+    expect(boot.user.email).toBe('founder@platform.test');
 
-    // Duplicate registration attempt
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: 'duplicate@example.com',
-        password: 'DifferentPassword123!',
-        fullName: 'Second Owner',
-        businessName: 'Business Two',
-      },
-    });
-
-    expect(res.statusCode).toBe(409);
-    const body = res.json();
-    expect(body.error.code).toBe(ErrorCodes.DUPLICATE_EMAIL);
-  });
-
-  // 3. Password hashing verification
-  it('3. should store passwords hashed with Argon2id and never in plaintext', async () => {
-    await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: 'hashcheck@example.com',
-        password: 'SecretPassword99!',
-        fullName: 'Hash Checker',
-        businessName: 'Hash Shop',
-      },
-    });
-
-    const [dbUser] = await db
+    // Stored hash must be Argon2id and never plaintext
+    const [dbUserBefore] = await db
       .select()
       .from(users)
-      .where(eq(users.email, 'hashcheck@example.com'))
+      .where(eq(users.id, boot.user.id))
       .limit(1);
+    expect(dbUserBefore!.passwordHash.startsWith('$argon2id$')).toBe(true);
+    expect(await verifyPassword('VeryStrongOperatorPass123!', dbUserBefore!.passwordHash)).toBe(true);
 
-    expect(dbUser).toBeDefined();
-    expect(dbUser.passwordHash).not.toBe('SecretPassword99!');
-    expect(dbUser.passwordHash.startsWith('$argon2id$')).toBe(true);
-
-    const isMatch = await verifyPassword('SecretPassword99!', dbUser.passwordHash);
-    expect(isMatch).toBe(true);
-  });
-
-  // 4. Successful login
-  it('4. should successfully log in an existing user and return session cookie', async () => {
-    await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: 'login@example.com',
-        password: 'CorrectPassword123!',
-        fullName: 'Login User',
-        businessName: 'Login Workshop',
-      },
-    });
-
-    const res = await app.inject({
+    const loginRes = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
+      headers: { origin: 'http://localhost' },
       payload: {
-        email: 'login@example.com',
-        password: 'CorrectPassword123!',
+        email: '  FOUNDER@PLATFORM.TEST ',
+        password: 'VeryStrongOperatorPass123!',
       },
     });
 
-    expect(res.statusCode).toBe(200);
-    const body = res.json();
-    expect(body.user.email).toBe('login@example.com');
-    expect(body.activeTenant.displayName).toBe('Login Workshop');
+    expect(loginRes.statusCode).toBe(200);
+    const body = loginRes.json();
+    expect(body.user.email).toBe('founder@platform.test');
+    expect(body.user.isPlatformAdmin).toBe(true);
+    expect(body.user.isActive).toBe(true);
+    expect(body.user.lastLoginAt).toBeTruthy();
+    expect(body.user).not.toHaveProperty('passwordHash');
+    expect(body.activeTenant).toBeNull();
+    expect(body.availableTenants).toEqual([]);
 
-    const sessionCookie = res.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME);
+    const sessionCookie = loginRes.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME);
     expect(sessionCookie).toBeDefined();
+    expect(sessionCookie?.httpOnly).toBe(true);
+    expect(sessionCookie?.sameSite?.toLowerCase()).toBe('lax');
+    expect(sessionCookie?.maxAge).toBe(24 * 60 * 60);
+
+    const [dbSession] = await db.select().from(sessions);
+    expect(dbSession).toBeDefined();
+    expect(dbSession!.activeTenantId).toBeNull();
+    const expectedExpiry = Date.now() + 24 * 60 * 60 * 1000;
+    expect(Math.abs(new Date(dbSession!.expiresAt).getTime() - expectedExpiry)).toBeLessThan(15_000);
+
+    const audits = await db.select().from(adminAuditLogs);
+    expect(audits.some((a) => a.action === 'auth.login_success' && a.actorEmail === 'founder@platform.test')).toBe(true);
   });
 
-  // 5. Invalid credentials rejection
-  it('5. should reject invalid login credentials with 401 INVALID_CREDENTIALS', async () => {
-    await app.inject({
+  it('3. rejects non-operator account (even owner with membership) on POST /login with 403 and creates zero sessions', async () => {
+    const legacy = await seedNonAdminUser(db, {
+      email: 'legacy-owner@example.com',
+      password: 'LegacyOwnerPassword123!',
+      businessName: 'Legacy Cafe',
+      isPlatformAdmin: false,
+      isActive: true,
+      role: 'owner',
+    });
+
+    const loginRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/auth/register',
+      url: '/api/v1/auth/login',
+      headers: { origin: 'http://localhost' },
       payload: {
-        email: 'valid@example.com',
-        password: 'RealPassword123!',
-        fullName: 'Real User',
-        businessName: 'Real Shop',
+        email: legacy.user.email,
+        password: legacy.password,
       },
     });
 
-    // Wrong password
+    expect(loginRes.statusCode).toBe(403);
+    expect(loginRes.json().error.code).toBe(ErrorCodes.FORBIDDEN);
+
+    const cookie = loginRes.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME);
+    expect(cookie).toBeUndefined();
+
+    const dbSessions = await db.select().from(sessions);
+    expect(dbSessions).toHaveLength(0);
+
+    const audits = await db.select().from(adminAuditLogs);
+    expect(audits.some((a) => a.action === 'auth.login_denied_non_operator')).toBe(true);
+  });
+
+  it('4. rejects deactivated operator (isPlatformAdmin=true, isActive=false) on POST /login with 403', async () => {
+    const deactivated = await seedNonAdminUser(db, {
+      email: 'deactivated-admin@example.com',
+      password: 'OperatorPassword123!',
+      isPlatformAdmin: true,
+      isActive: false,
+    });
+
+    const loginRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { origin: 'http://localhost' },
+      payload: {
+        email: deactivated.user.email,
+        password: deactivated.password,
+      },
+    });
+
+    expect(loginRes.statusCode).toBe(403);
+    expect(loginRes.json().error.code).toBe(ErrorCodes.FORBIDDEN);
+
+    const dbSessions = await db.select().from(sessions);
+    expect(dbSessions).toHaveLength(0);
+  });
+
+  it('5. rejects invalid password or unknown email with 401 INVALID_CREDENTIALS and logs failure audit', async () => {
+    const { email } = await seedOperatorAndLogin(app, db, {
+      email: 'valid-op@example.com',
+      password: 'RealOperatorPassword123!',
+    });
+
     const wrongPass = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
+      headers: { origin: 'http://localhost' },
       payload: {
-        email: 'valid@example.com',
-        password: 'WrongPassword!',
+        email,
+        password: 'WrongPassword123!',
       },
     });
     expect(wrongPass.statusCode).toBe(401);
     expect(wrongPass.json().error.code).toBe(ErrorCodes.INVALID_CREDENTIALS);
 
-    // Non-existent email
+    // Unknown email executes constant-time dummy verification path cleanly
     const wrongEmail = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
+      headers: { origin: 'http://localhost' },
       payload: {
-        email: 'nonexistent@example.com',
-        password: 'RealPassword123!',
+        email: 'nobody@example.com',
+        password: 'RealOperatorPassword123!',
       },
     });
     expect(wrongEmail.statusCode).toBe(401);
     expect(wrongEmail.json().error.code).toBe(ErrorCodes.INVALID_CREDENTIALS);
+
+    const audits = await db.select().from(adminAuditLogs);
+    expect(audits.filter((a) => a.action === 'auth.login_failed')).toHaveLength(2);
   });
 
-  // 6. Session creation, validation, and expiration
-  it('6. should reject expired sessions and clear cookie', async () => {
-    const regRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: 'sessionexp@example.com',
-        password: 'Password123!',
-        fullName: 'Session User',
-        businessName: 'Session Shop',
-      },
+  it('6. immediately revokes and deletes any stale session held by a non-admin or inactive user on first request', async () => {
+    const staleNonAdmin = await seedNonAdminUser(db, {
+      email: 'stale-nonadmin@example.com',
+      businessName: 'Old Self-Serve Biz',
+      isPlatformAdmin: false,
+      isActive: true,
+      withSession: true,
     });
 
-    const cookie = regRes.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!;
+    const deactivatedAdmin = await seedNonAdminUser(db, {
+      email: 'stale-deactivated@example.com',
+      isPlatformAdmin: true,
+      isActive: false,
+      withSession: true,
+    });
 
-    // Verify session works before expiration
+    // Sanity check: both sessions exist before request
+    expect(await db.select().from(sessions)).toHaveLength(2);
+
+    const nonAdminRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/me',
+      cookies: { [AuthConstants.COOKIE_NAME]: staleNonAdmin.sessionCookie! },
+    });
+    expect(nonAdminRes.statusCode).toBe(401);
+    expect(nonAdminRes.json().error.code).toBe(ErrorCodes.UNAUTHORIZED);
+    const cleared1 = nonAdminRes.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME);
+    expect(cleared1?.value).toBe('');
+
+    const deactivatedRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/admin/tenants',
+      cookies: { [AuthConstants.COOKIE_NAME]: deactivatedAdmin.sessionCookie! },
+    });
+    expect(deactivatedRes.statusCode).toBe(401);
+    const cleared2 = deactivatedRes.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME);
+    expect(cleared2?.value).toBe('');
+
+    // Both stale sessions were deleted from PostgreSQL
+    expect(await db.select().from(sessions)).toHaveLength(0);
+  });
+
+  it('7. rejects expired operator session, deletes it from DB, and clears cookie', async () => {
+    const { cookie } = await seedOperatorAndLogin(app, db, {
+      email: 'sessionexp@example.com',
+      password: 'OperatorPassword123!',
+    });
+
     const validRes = await app.inject({
       method: 'GET',
       url: '/api/v1/auth/me',
-      cookies: { [AuthConstants.COOKIE_NAME]: cookie.value },
+      cookies: { [AuthConstants.COOKIE_NAME]: cookie },
     });
     expect(validRes.statusCode).toBe(200);
 
-    // Force expiration in DB by setting expires_at to 1 hour ago
     await db.update(sessions).set({
       expiresAt: new Date(Date.now() - 3600 * 1000),
     });
 
-    // Request with expired session
     const expiredRes = await app.inject({
       method: 'GET',
       url: '/api/v1/auth/me',
-      cookies: { [AuthConstants.COOKIE_NAME]: cookie.value },
+      cookies: { [AuthConstants.COOKIE_NAME]: cookie },
     });
 
     expect(expiredRes.statusCode).toBe(401);
     expect(expiredRes.json().error.code).toBe(ErrorCodes.UNAUTHORIZED);
 
-    // Verify cookie was cleared
     const clearedCookie = expiredRes.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME);
-    expect(clearedCookie).toBeDefined();
     expect(clearedCookie?.value).toBe('');
+    expect(await db.select().from(sessions)).toHaveLength(0);
   });
 
-  // 7. Logout revocation
-  it('7. should immediately revoke session on logout', async () => {
-    const regRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: 'logout@example.com',
-        password: 'Password123!',
-        fullName: 'Logout User',
-        businessName: 'Logout Shop',
-      },
+  it('8. revokes current session on POST /logout and revokes all sessions on POST /logout-all', async () => {
+    const { email, password, cookie: cookie1 } = await seedOperatorAndLogin(app, db, {
+      email: 'sessions-op@example.com',
+      password: 'OperatorPassword123!',
     });
 
-    const cookie = regRes.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!;
+    // Second concurrent operator session
+    const login2 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { origin: 'http://localhost' },
+      payload: { email, password },
+    });
+    const cookie2 = login2.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!.value;
 
-    // Logout
-    const logoutRes = await app.inject({
+    // Logout single session (cookie1)
+    const logout1 = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/logout',
       headers: { origin: 'http://localhost' },
-      cookies: { [AuthConstants.COOKIE_NAME]: cookie.value },
+      cookies: { [AuthConstants.COOKIE_NAME]: cookie1 },
     });
-    expect(logoutRes.statusCode).toBe(200);
+    expect(logout1.statusCode).toBe(200);
+    expect(logout1.json().status).toBe('logged_out');
 
-    // Verify session is revoked
-    const meRes = await app.inject({
+    const check1 = await app.inject({
       method: 'GET',
       url: '/api/v1/auth/me',
-      cookies: { [AuthConstants.COOKIE_NAME]: cookie.value },
+      cookies: { [AuthConstants.COOKIE_NAME]: cookie1 },
     });
-    expect(meRes.statusCode).toBe(401);
-  });
+    expect(check1.statusCode).toBe(401);
 
-  // 8. Authenticated user retrieval
-  it('8. should return user profile and tenant list for authenticated session', async () => {
-    const regRes = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: 'profile@example.com',
-        password: 'Password123!',
-        fullName: 'Profile User',
-        businessName: 'Profile Auto',
-      },
-    });
-
-    const cookie = regRes.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!;
-
-    const meRes = await app.inject({
+    // cookie2 is still valid
+    const check2 = await app.inject({
       method: 'GET',
       url: '/api/v1/auth/me',
-      cookies: { [AuthConstants.COOKIE_NAME]: cookie.value },
+      cookies: { [AuthConstants.COOKIE_NAME]: cookie2 },
     });
+    expect(check2.statusCode).toBe(200);
 
-    expect(meRes.statusCode).toBe(200);
-    const body = meRes.json();
-    expect(body.user.email).toBe('profile@example.com');
-    expect(body.activeTenant.displayName).toBe('Profile Auto');
-    expect(body.availableTenants.length).toBe(1);
+    // Third session then logout-all revokes both active sessions
+    const login3 = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { origin: 'http://localhost' },
+      payload: { email, password },
+    });
+    const cookie3 = login3.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!.value;
+
+    const logoutAll = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/logout-all',
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: cookie3 },
+    });
+    expect(logoutAll.statusCode).toBe(200);
+    expect(logoutAll.json().status).toBe('logged_out_all');
+
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/auth/me',
+          cookies: { [AuthConstants.COOKIE_NAME]: cookie2 },
+        })
+      ).statusCode
+    ).toBe(401);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/v1/auth/me',
+          cookies: { [AuthConstants.COOKIE_NAME]: cookie3 },
+        })
+      ).statusCode
+    ).toBe(401);
+    expect(await db.select().from(sessions)).toHaveLength(0);
   });
 
-  // 13. Platform-admin privilege escalation prevention
-  it('13. should prevent platform-admin privilege escalation during registration', async () => {
-    // Malicious payload attempting to inject isPlatformAdmin = true
-    const res = await app.inject({
+  it('9. returns operator profile and managed tenant list on GET and POST /me', async () => {
+    const seeded = await seedTenantWithAdminAccess(app, db, {
+      email: 'profile@example.com',
+      businessName: 'Profile Auto',
+    });
+
+    for (const method of ['GET', 'POST'] as const) {
+      const meRes = await app.inject({
+        method,
+        url: '/api/v1/auth/me',
+        headers: method === 'POST' ? { origin: 'http://localhost' } : undefined,
+        cookies: { [AuthConstants.COOKIE_NAME]: seeded.cookie },
+      });
+
+      expect(meRes.statusCode).toBe(200);
+      const body = meRes.json();
+      expect(body.user.email).toBe('profile@example.com');
+      expect(body.user.isPlatformAdmin).toBe(true);
+      expect(body.activeTenant.displayName).toBe('Profile Auto');
+      expect(body.availableTenants).toHaveLength(1);
+    }
+  });
+
+  it('10. enforces fail-closed Origin/Referer policy on POST /login (valid, invalid, and missing headers)', async () => {
+    await bootstrapOperator(db as any, {
+      email: 'csrf-login@example.com',
+      password: 'OperatorPassword123!',
+    });
+
+    // Missing both Origin and Referer fails closed with 403 FORBIDDEN
+    const missingHeadersRes = await app.inject({
       method: 'POST',
-      url: '/api/v1/auth/register',
+      url: '/api/v1/auth/login',
       payload: {
-        email: 'hacker@example.com',
-        password: 'Password123!',
-        fullName: 'Attacker',
-        businessName: 'Attack Corp',
-        isPlatformAdmin: true, // Attempted escalation
+        email: 'csrf-login@example.com',
+        password: 'OperatorPassword123!',
       },
     });
+    expect(missingHeadersRes.statusCode).toBe(403);
+    expect(missingHeadersRes.json().error.code).toBe(ErrorCodes.FORBIDDEN);
+    expect(missingHeadersRes.json().error.message).toBe(
+      'Origin or Referer header required for state-changing requests'
+    );
 
-    // Zod schema is strict, so unexpected keys are rejected with 400
-    expect(res.statusCode).toBe(400);
-    expect(res.json().error.code).toBe(ErrorCodes.VALIDATION_ERROR);
+    // Untrusted Origin fails closed with 403 FORBIDDEN
+    const evilOriginRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { origin: 'https://attacker.example.com' },
+      payload: {
+        email: 'csrf-login@example.com',
+        password: 'OperatorPassword123!',
+      },
+    });
+    expect(evilOriginRes.statusCode).toBe(403);
+    expect(evilOriginRes.json().error.code).toBe(ErrorCodes.FORBIDDEN);
 
-    // Verify user was NOT created
-    const [dbUser] = await db
-      .select()
-      .from(users)
-      .where(eq(users.email, 'hacker@example.com'));
-    expect(dbUser).toBeUndefined();
+    // Untrusted Referer fails closed with 403 FORBIDDEN
+    const evilRefererRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { referer: 'https://attacker.example.com/phish' },
+      payload: {
+        email: 'csrf-login@example.com',
+        password: 'OperatorPassword123!',
+      },
+    });
+    expect(evilRefererRes.statusCode).toBe(403);
+    expect(evilRefererRes.json().error.code).toBe(ErrorCodes.FORBIDDEN);
+
+    // Valid Referer fallback (without Origin) succeeds
+    const trustedRefererRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { referer: 'http://localhost:5173/operator/login' },
+      payload: {
+        email: 'csrf-login@example.com',
+        password: 'OperatorPassword123!',
+      },
+    });
+    expect(trustedRefererRes.statusCode).toBe(200);
+
+    // Valid Origin succeeds
+    const trustedOriginRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/login',
+      headers: { origin: 'http://localhost:5173' },
+      payload: {
+        email: 'csrf-login@example.com',
+        password: 'OperatorPassword123!',
+      },
+    });
+    expect(trustedOriginRes.statusCode).toBe(200);
   });
 
-  // 14. Route-level Rate Limiting on /login
-  it('14. should rate-limit repeated login attempts from the same IP with 429 RATE_LIMITED', async () => {
+  it('11. enforces route-level rate limiting on POST /login with 429 RATE_LIMITED', async () => {
     const limitedSetup = await createTestApp({
       rateLimitOverrides: {
         authLoginMax: 2,
@@ -324,92 +447,30 @@ describe('Authentication & Session Integration Tests', () => {
     });
     const limitedApp = limitedSetup.app;
 
-    // First attempt -> 401 (invalid credentials)
-    const res1 = await limitedApp.inject({
+    const r1 = await limitedApp.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
-      payload: { email: 'wrong@example.com', password: 'Password123!' },
+      headers: { origin: 'http://localhost' },
+      payload: { email: 'wrong@example.com', password: 'Password12345!' },
     });
-    expect(res1.statusCode).toBe(401);
+    expect(r1.statusCode).toBe(401);
 
-    // Second attempt -> 401
-    const res2 = await limitedApp.inject({
+    const r2 = await limitedApp.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
-      payload: { email: 'wrong@example.com', password: 'Password123!' },
+      headers: { origin: 'http://localhost' },
+      payload: { email: 'wrong@example.com', password: 'Password12345!' },
     });
-    expect(res2.statusCode).toBe(401);
+    expect(r2.statusCode).toBe(401);
 
-    // Third attempt exceeds limit (max: 2) -> 429
-    const res3 = await limitedApp.inject({
+    const r3 = await limitedApp.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
-      payload: { email: 'wrong@example.com', password: 'Password123!' },
+      headers: { origin: 'http://localhost' },
+      payload: { email: 'wrong@example.com', password: 'Password12345!' },
     });
-    expect(res3.statusCode).toBe(429);
-    expect(res3.json().error.code).toBe(ErrorCodes.RATE_LIMITED);
-    expect(res3.headers['retry-after']).toBeDefined();
-  });
-
-  // 15. Route-level Rate Limiting on /register and Limiter Independence
-  it('15. should rate-limit /register independently from /login without account lockout', async () => {
-    const limitedSetup = await createTestApp({
-      rateLimitOverrides: {
-        authRegisterMax: 2,
-        authLoginMax: 5,
-      },
-    });
-    const limitedApp = limitedSetup.app;
-
-    // Register 1 -> 201
-    const res1 = await limitedApp.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: 'user1@example.com',
-        password: 'Password123!',
-        fullName: 'User One',
-        businessName: 'Business One',
-      },
-    });
-    expect(res1.statusCode).toBe(201);
-
-    // Register 2 -> 201
-    const res2 = await limitedApp.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: 'user2@example.com',
-        password: 'Password123!',
-        fullName: 'User Two',
-        businessName: 'Business Two',
-      },
-    });
-    expect(res2.statusCode).toBe(201);
-
-    // Register 3 exceeds limit -> 429
-    const res3 = await limitedApp.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: 'user3@example.com',
-        password: 'Password123!',
-        fullName: 'User Three',
-        businessName: 'Business Three',
-      },
-    });
-    expect(res3.statusCode).toBe(429);
-    expect(res3.json().error.code).toBe(ErrorCodes.RATE_LIMITED);
-
-    // /login is independent and must still succeed for user1!
-    const loginRes = await limitedApp.inject({
-      method: 'POST',
-      url: '/api/v1/auth/login',
-      payload: {
-        email: 'user1@example.com',
-        password: 'Password123!',
-      },
-    });
-    expect(loginRes.statusCode).toBe(200);
+    expect(r3.statusCode).toBe(429);
+    expect(r3.json().error.code).toBe(ErrorCodes.RATE_LIMITED);
+    expect(r3.headers['retry-after']).toBeDefined();
   });
 });

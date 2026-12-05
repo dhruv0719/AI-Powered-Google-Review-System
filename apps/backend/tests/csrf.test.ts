@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { createTestApp } from './setup.js';
+import { createTestApp, seedTenantWithAdminAccess } from './setup.js';
 import { FastifyInstance } from 'fastify';
 import { ErrorCodes, AuthConstants } from '@review-system/shared';
 
@@ -7,27 +7,22 @@ describe('CSRF Protection & Cookie Security Verification Tests', () => {
   let app: FastifyInstance;
   let db: any;
   let sessionCookie: string;
+  let operatorPassword: string;
 
   beforeEach(async () => {
     const testSetup = await createTestApp();
     app = testSetup.app;
     db = testSetup.db;
 
-    // Register a test user
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: 'csrf-tester@example.com',
-        password: 'Password123!',
-        fullName: 'CSRF Tester',
-        businessName: 'CSRF Protection Ltd',
-      },
+    const seeded = await seedTenantWithAdminAccess(app, db, {
+      email: 'csrf-tester@example.com',
+      password: 'OperatorPassword123!',
+      fullName: 'CSRF Tester',
+      businessName: 'CSRF Protection Ltd',
     });
 
-    const cookie = res.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME);
-    expect(cookie).toBeDefined();
-    sessionCookie = cookie!.value;
+    sessionCookie = seeded.cookie;
+    operatorPassword = seeded.password;
   });
 
   // 1. Cookie attributes verification
@@ -35,9 +30,10 @@ describe('CSRF Protection & Cookie Security Verification Tests', () => {
     const res = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/login',
+      headers: { origin: 'http://localhost' },
       payload: {
         email: 'csrf-tester@example.com',
-        password: 'Password123!',
+        password: operatorPassword,
       },
     });
 
@@ -46,14 +42,14 @@ describe('CSRF Protection & Cookie Security Verification Tests', () => {
     expect(cookie?.httpOnly).toBe(true);
     expect(cookie?.sameSite?.toLowerCase()).toBe('lax');
     expect(cookie?.path).toBe('/');
-    expect(cookie?.maxAge).toBe(7 * 24 * 60 * 60); // 7-day session lifetime (604,800s)
+    expect(cookie?.maxAge).toBe(24 * 60 * 60); // 24-hour operator session lifetime
   });
 
   // 2. Reject mismatched Origin
   it('2. should reject state-changing request with mismatched Origin header (403 FORBIDDEN)', async () => {
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
+      url: '/api/v1/admin/tenants',
       headers: {
         origin: 'http://malicious.evil-site.com',
       },
@@ -75,7 +71,7 @@ describe('CSRF Protection & Cookie Security Verification Tests', () => {
   it('3. should reject state-changing request with mismatched port (e.g. 8080 vs host 3000)', async () => {
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
+      url: '/api/v1/admin/tenants',
       headers: {
         host: 'localhost:3000',
         origin: 'http://localhost:8080',
@@ -98,7 +94,7 @@ describe('CSRF Protection & Cookie Security Verification Tests', () => {
   it('4. should reject state-changing request with mismatched scheme (https vs http)', async () => {
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
+      url: '/api/v1/admin/tenants',
       headers: {
         host: 'localhost',
         origin: 'https://localhost',
@@ -121,7 +117,7 @@ describe('CSRF Protection & Cookie Security Verification Tests', () => {
   it('5. should reject state-changing request with malformed Origin header', async () => {
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
+      url: '/api/v1/admin/tenants',
       headers: {
         origin: 'not-a-valid-url-format',
       },
@@ -143,7 +139,7 @@ describe('CSRF Protection & Cookie Security Verification Tests', () => {
   it('6. should reject state-changing request with cookie when Origin and Referer are both missing', async () => {
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
+      url: '/api/v1/admin/tenants',
       cookies: {
         [AuthConstants.COOKIE_NAME]: sessionCookie,
       },
@@ -162,7 +158,7 @@ describe('CSRF Protection & Cookie Security Verification Tests', () => {
   it('7. should accept state-changing request when Origin matches Host', async () => {
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
+      url: '/api/v1/admin/tenants',
       headers: {
         origin: 'http://localhost',
       },
@@ -182,7 +178,7 @@ describe('CSRF Protection & Cookie Security Verification Tests', () => {
   it('8. should accept state-changing request when Referer matches Host and Origin is absent', async () => {
     const res = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
+      url: '/api/v1/admin/tenants',
       headers: {
         referer: 'http://localhost/dashboard/settings',
       },
@@ -217,7 +213,7 @@ describe('CSRF Protection & Cookie Security Verification Tests', () => {
     // Attempt 1: Valid session cookie + arbitrary Bearer header + Missing Origin
     const resNoOrigin = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
+      url: '/api/v1/admin/tenants',
       headers: {
         authorization: 'Bearer arbitrary-bypass-attempt-token',
       },
@@ -236,7 +232,7 @@ describe('CSRF Protection & Cookie Security Verification Tests', () => {
     // Attempt 2: Valid session cookie + arbitrary Bearer header + Malicious Origin
     const resMismatchedOrigin = await app.inject({
       method: 'POST',
-      url: '/api/v1/owner/tenants',
+      url: '/api/v1/admin/tenants',
       headers: {
         origin: 'http://attacker-site.com',
         authorization: 'Bearer arbitrary-bypass-attempt-token',

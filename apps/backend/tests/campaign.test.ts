@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach } from 'vitest';
-import { createTestApp } from './setup.js';
+import { createTestApp, seedTenantWithAdminAccess } from './setup.js';
 import { FastifyInstance } from 'fastify';
 import { ErrorCodes, AuthConstants, CampaignDTO } from '@review-system/shared';
 
@@ -14,24 +14,13 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
   });
 
   async function registerUser(email: string, businessName: string) {
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email,
-        password: 'Password123!',
-        fullName: 'Campaign Owner',
-        businessName,
-      },
-    });
-    const cookie = res.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME)!;
-    return { res, body: res.json(), cookie: cookie.value };
+    return seedTenantWithAdminAccess(app, db, { email, businessName });
   }
 
   async function createLocation(tenantId: string, cookie: string, googleReviewUrl?: string, isActive = true) {
     const res = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: cookie },
       payload: {
@@ -50,7 +39,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
 
     const res = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: {
@@ -74,7 +63,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
 
     const res = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: {
@@ -102,14 +91,14 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
     // Create 2 campaigns
     await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { name: 'Stand 1' },
     });
     await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { name: 'Stand 2' },
@@ -117,7 +106,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
 
     const res = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns`,
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
 
@@ -136,7 +125,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
 
     const createRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { name: 'Rotatable Campaign' },
@@ -145,7 +134,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
 
     const rotateRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns/${createRes.json().id}/rotate`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns/${createRes.json().id}/rotate`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
@@ -168,7 +157,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
 
     const createRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { name: 'Revokable Campaign' },
@@ -178,7 +167,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
     // Revoke
     const revokeRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns/${campaignId}/revoke`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns/${campaignId}/revoke`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
@@ -188,7 +177,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
     // Attempt to reactivate
     const reactivateRes = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns/${campaignId}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns/${campaignId}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { status: 'active' },
@@ -199,7 +188,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
     // Attempt to rotate
     const rotateRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns/${campaignId}/rotate`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns/${campaignId}/rotate`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
@@ -218,7 +207,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
 
     await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { name: 'Active Stand' },
@@ -227,7 +216,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
     // Attempt to unset googleReviewUrl on location
     const patchRes = await app.inject({
       method: 'PATCH',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { googleReviewUrl: null },
@@ -248,7 +237,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
 
     const createRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
       payload: { name: 'Print Me' },
@@ -258,7 +247,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
     // SVG
     const svgRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns/${campaignId}/qr.svg`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns/${campaignId}/qr.svg`,
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
     expect(svgRes.statusCode).toBe(200);
@@ -268,7 +257,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
     // PNG
     const pngRes = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${tenantId}/locations/${loc.id}/campaigns/${campaignId}/qr.png?size=512`,
+      url: `/api/v1/admin/tenants/${tenantId}/locations/${loc.id}/campaigns/${campaignId}/qr.png?size=512`,
       cookies: { [AuthConstants.COOKIE_NAME]: user.cookie },
     });
     expect(pngRes.statusCode).toBe(200);
@@ -288,7 +277,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
 
     const createRes = await app.inject({
       method: 'POST',
-      url: `/api/v1/owner/tenants/${ownerA.body.activeTenant.id}/locations/${locA.id}/campaigns`,
+      url: `/api/v1/admin/tenants/${ownerA.body.activeTenant.id}/locations/${locA.id}/campaigns`,
       headers: { origin: 'http://localhost' },
       cookies: { [AuthConstants.COOKIE_NAME]: ownerA.cookie },
       payload: { name: 'Secret Stand A' },
@@ -298,7 +287,7 @@ describe('Campaign Management & QR Generation Integration Tests', () => {
     // Owner B attempts to access Owner A's campaign
     const res = await app.inject({
       method: 'GET',
-      url: `/api/v1/owner/tenants/${ownerB.body.activeTenant.id}/locations/${locA.id}/campaigns/${campaignId}`,
+      url: `/api/v1/admin/tenants/${ownerB.body.activeTenant.id}/locations/${locA.id}/campaigns/${campaignId}`,
       cookies: { [AuthConstants.COOKIE_NAME]: ownerB.cookie },
     });
 

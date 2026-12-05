@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import { createTestApp } from './setup.js';
+import { createTestApp, seedTenantWithAdminAccess } from './setup.js';
 import { FastifyInstance } from 'fastify';
 import { ErrorCodes, AuthConstants } from '@review-system/shared';
 import { resetEnv } from '../src/config/env.js';
@@ -14,21 +14,14 @@ describe('Phase 8.3.2 Canonical Allowlist CSRF & Reverse Proxy Threat Scenarios'
     const testSetup = await createTestApp();
     app = testSetup.app;
 
-    // Register a merchant user to obtain an authenticated session cookie
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/auth/register',
-      payload: {
-        email: 'threat-tester@example.com',
-        password: 'Password123!',
-        fullName: 'Threat Tester',
-        businessName: 'Secure Shield Inc',
-      },
+    const seeded = await seedTenantWithAdminAccess(app, testSetup.db, {
+      email: 'threat-tester@example.com',
+      password: 'OperatorPassword123!',
+      fullName: 'Threat Tester',
+      businessName: 'Secure Shield Inc',
     });
 
-    const cookie = res.cookies.find((c) => c.name === AuthConstants.COOKIE_NAME);
-    expect(cookie).toBeDefined();
-    sessionCookie = cookie!.value;
+    sessionCookie = seeded.cookie;
   });
 
   afterEach(() => {
@@ -47,7 +40,7 @@ describe('Phase 8.3.2 Canonical Allowlist CSRF & Reverse Proxy Threat Scenarios'
 
       const res = await app.inject({
         method: 'POST',
-        url: '/api/v1/owner/tenants',
+        url: '/api/v1/admin/tenants',
         headers: {
           host: 'backend.onrender.com',
           origin: 'https://review-staging.vercel.app',
@@ -71,7 +64,7 @@ describe('Phase 8.3.2 Canonical Allowlist CSRF & Reverse Proxy Threat Scenarios'
 
       const res = await app.inject({
         method: 'POST',
-        url: '/api/v1/owner/tenants',
+        url: '/api/v1/admin/tenants',
         headers: {
           host: 'backend.onrender.com',
           origin: 'https://review-staging.pages.dev',
@@ -94,7 +87,7 @@ describe('Phase 8.3.2 Canonical Allowlist CSRF & Reverse Proxy Threat Scenarios'
 
       const res = await app.inject({
         method: 'POST',
-        url: '/api/v1/owner/tenants',
+        url: '/api/v1/admin/tenants',
         headers: {
           host: 'backend.onrender.com',
           referer: 'https://review-staging.vercel.app/dashboard/settings',
@@ -124,7 +117,7 @@ describe('Phase 8.3.2 Canonical Allowlist CSRF & Reverse Proxy Threat Scenarios'
 
       const res = await app.inject({
         method: 'POST',
-        url: '/api/v1/owner/tenants',
+        url: '/api/v1/admin/tenants',
         headers: {
           host: 'backend.onrender.com',
           origin: 'https://evil-attacker.com',
@@ -151,7 +144,7 @@ describe('Phase 8.3.2 Canonical Allowlist CSRF & Reverse Proxy Threat Scenarios'
 
       const res = await app.inject({
         method: 'POST',
-        url: '/api/v1/owner/tenants',
+        url: '/api/v1/admin/tenants',
         headers: {
           host: 'backend.onrender.com',
           origin: 'https://review-staging.vercel.app.evil-phishing.com',
@@ -174,7 +167,7 @@ describe('Phase 8.3.2 Canonical Allowlist CSRF & Reverse Proxy Threat Scenarios'
 
       const res = await app.inject({
         method: 'POST',
-        url: '/api/v1/owner/tenants',
+        url: '/api/v1/admin/tenants',
         headers: {
           host: 'backend.onrender.com',
           origin: 'http://review-staging.vercel.app', // Insecure plain HTTP
@@ -197,7 +190,7 @@ describe('Phase 8.3.2 Canonical Allowlist CSRF & Reverse Proxy Threat Scenarios'
 
       const res = await app.inject({
         method: 'POST',
-        url: '/api/v1/owner/tenants',
+        url: '/api/v1/admin/tenants',
         headers: {
           host: 'backend.onrender.com',
           origin: 'https://review-staging.vercel.app:8443', // Non-standard port
@@ -217,7 +210,7 @@ describe('Phase 8.3.2 Canonical Allowlist CSRF & Reverse Proxy Threat Scenarios'
     it('rejects state-changing request when both Origin and Referer are absent', async () => {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/v1/owner/tenants',
+        url: '/api/v1/admin/tenants',
         headers: {
           host: 'backend.onrender.com',
         },
@@ -237,7 +230,7 @@ describe('Phase 8.3.2 Canonical Allowlist CSRF & Reverse Proxy Threat Scenarios'
     it('rejects state-changing request when Origin is malformed', async () => {
       const res = await app.inject({
         method: 'POST',
-        url: '/api/v1/owner/tenants',
+        url: '/api/v1/admin/tenants',
         headers: {
           origin: '://malformed-url-syntax',
         },
