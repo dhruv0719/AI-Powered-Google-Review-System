@@ -9,8 +9,9 @@ import {
   CampaignDTO,
   CampaignStatus,
 } from '@review-system/shared';
-import { requireAuth } from '../plugins/auth.js';
-import { verifyLocationOwnership } from '../utils/tenant_auth.js';
+import { requirePlatformAdmin } from '../plugins/auth.js';
+import { verifyOperatorLocation, isValidUuid } from '../utils/tenant_auth.js';
+import { recordAdminAuditLog } from '../utils/audit.js';
 import {
   generateCampaignCode,
   generateQrSvg,
@@ -19,7 +20,7 @@ import {
 } from '../utils/qr.js';
 
 export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  fastify.addHook('preHandler', requireAuth);
+  fastify.addHook('preHandler', requirePlatformAdmin);
 
   // 1. List campaigns for a location
   fastify.get(
@@ -32,7 +33,7 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const ok = await verifyLocationOwnership(db, userId, tenantId, locationId, reply);
+      const ok = await verifyOperatorLocation(db, userId, tenantId, locationId, reply);
       if (!ok) return;
 
       const rows = await db
@@ -68,7 +69,7 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const ok = await verifyLocationOwnership(db, userId, tenantId, locationId, reply);
+      const ok = await verifyOperatorLocation(db, userId, tenantId, locationId, reply);
       if (!ok) return;
 
       const parseResult = CreateCampaignSchema.safeParse(request.body);
@@ -93,8 +94,8 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
         await tx.execute(sql`SELECT id FROM locations WHERE id = ${locationId} FOR SHARE`);
 
         const [tenant] = await tx.select().from(tenants).where(eq(tenants.id, tenantId)).limit(1);
-        if (!tenant || tenant.status !== 'active') {
-          return { errorStatus: 403, errorCode: ErrorCodes.TENANT_SUSPENDED, message: 'This business is suspended' };
+        if (!tenant) {
+          return { errorStatus: 404, errorCode: ErrorCodes.TENANT_NOT_FOUND, message: 'Tenant not found' };
         }
 
         const [loc] = await tx
@@ -127,6 +128,17 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
             status: 'active',
           })
           .returning();
+
+        await recordAdminAuditLog(tx, {
+          actorUserId: request.user!.id,
+          actorEmail: request.user!.email,
+          action: 'campaign.created',
+          targetTenantId: tenantId,
+          targetEntityType: 'qr_campaign',
+          targetEntityId: newCampaign.id,
+          metadata: { locationId, campaignId: newCampaign.id, status: newCampaign.status },
+          ipAddress: request.clientIp ?? request.ip ?? null,
+        });
 
         return { campaign: newCampaign };
       });
@@ -165,8 +177,17 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const ok = await verifyLocationOwnership(db, userId, tenantId, locationId, reply);
+      const ok = await verifyOperatorLocation(db, userId, tenantId, locationId, reply);
       if (!ok) return;
+
+      if (!isValidUuid(campaignId)) {
+        return reply.status(404).send({
+          error: {
+            code: ErrorCodes.CAMPAIGN_NOT_FOUND,
+            message: 'Campaign not found',
+          },
+        });
+      }
 
       const [c] = await db
         .select()
@@ -216,8 +237,17 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const ok = await verifyLocationOwnership(db, userId, tenantId, locationId, reply);
+      const ok = await verifyOperatorLocation(db, userId, tenantId, locationId, reply);
       if (!ok) return;
+
+      if (!isValidUuid(campaignId)) {
+        return reply.status(404).send({
+          error: {
+            code: ErrorCodes.CAMPAIGN_NOT_FOUND,
+            message: 'Campaign not found',
+          },
+        });
+      }
 
       const parseResult = UpdateCampaignSchema.safeParse(request.body);
       if (!parseResult.success) {
@@ -294,6 +324,17 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
           .where(eq(qrCampaigns.id, campaignId))
           .returning();
 
+        await recordAdminAuditLog(tx, {
+          actorUserId: request.user!.id,
+          actorEmail: request.user!.email,
+          action: 'campaign.updated',
+          targetTenantId: tenantId,
+          targetEntityType: 'qr_campaign',
+          targetEntityId: updated.id,
+          metadata: { locationId, campaignId: updated.id, status: updated.status },
+          ipAddress: request.clientIp ?? request.ip ?? null,
+        });
+
         return { campaign: updated };
       });
 
@@ -331,8 +372,17 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const ok = await verifyLocationOwnership(db, userId, tenantId, locationId, reply);
+      const ok = await verifyOperatorLocation(db, userId, tenantId, locationId, reply);
       if (!ok) return;
+
+      if (!isValidUuid(campaignId)) {
+        return reply.status(404).send({
+          error: {
+            code: ErrorCodes.CAMPAIGN_NOT_FOUND,
+            message: 'Campaign not found',
+          },
+        });
+      }
 
       const txResult = await db.transaction(async (tx: any) => {
         // Canonical Locks: tenant -> location -> campaign
@@ -372,6 +422,17 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
           .where(eq(qrCampaigns.id, campaignId))
           .returning();
 
+        await recordAdminAuditLog(tx, {
+          actorUserId: request.user!.id,
+          actorEmail: request.user!.email,
+          action: 'campaign.rotated',
+          targetTenantId: tenantId,
+          targetEntityType: 'qr_campaign',
+          targetEntityId: updated.id,
+          metadata: { locationId, campaignId: updated.id, status: updated.status },
+          ipAddress: request.clientIp ?? request.ip ?? null,
+        });
+
         return { campaign: updated };
       });
 
@@ -409,8 +470,17 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const ok = await verifyLocationOwnership(db, userId, tenantId, locationId, reply);
+      const ok = await verifyOperatorLocation(db, userId, tenantId, locationId, reply);
       if (!ok) return;
+
+      if (!isValidUuid(campaignId)) {
+        return reply.status(404).send({
+          error: {
+            code: ErrorCodes.CAMPAIGN_NOT_FOUND,
+            message: 'Campaign not found',
+          },
+        });
+      }
 
       const txResult = await db.transaction(async (tx: any) => {
         // Canonical Locks: tenant -> location -> campaign
@@ -439,6 +509,17 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
           .set({ status: 'revoked', updatedAt: new Date() })
           .where(eq(qrCampaigns.id, campaignId))
           .returning();
+
+        await recordAdminAuditLog(tx, {
+          actorUserId: request.user!.id,
+          actorEmail: request.user!.email,
+          action: 'campaign.revoked',
+          targetTenantId: tenantId,
+          targetEntityType: 'qr_campaign',
+          targetEntityId: updated.id,
+          metadata: { locationId, campaignId: updated.id, status: updated.status },
+          ipAddress: request.clientIp ?? request.ip ?? null,
+        });
 
         return { campaign: updated };
       });
@@ -477,8 +558,17 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const ok = await verifyLocationOwnership(db, userId, tenantId, locationId, reply);
+      const ok = await verifyOperatorLocation(db, userId, tenantId, locationId, reply);
       if (!ok) return;
+
+      if (!isValidUuid(campaignId)) {
+        return reply.status(404).send({
+          error: {
+            code: ErrorCodes.CAMPAIGN_NOT_FOUND,
+            message: 'Campaign not found',
+          },
+        });
+      }
 
       const [c] = await db
         .select()
@@ -524,8 +614,17 @@ export const campaignRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const ok = await verifyLocationOwnership(db, userId, tenantId, locationId, reply);
+      const ok = await verifyOperatorLocation(db, userId, tenantId, locationId, reply);
       if (!ok) return;
+
+      if (!isValidUuid(campaignId)) {
+        return reply.status(404).send({
+          error: {
+            code: ErrorCodes.CAMPAIGN_NOT_FOUND,
+            message: 'Campaign not found',
+          },
+        });
+      }
 
       const [c] = await db
         .select()

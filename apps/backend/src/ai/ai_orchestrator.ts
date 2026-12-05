@@ -25,9 +25,12 @@ import {
   reserveSessionLease,
   releaseSessionLease,
   settleDraftGeneration,
+  getCurrentMonthKey,
+  incrementTenantUsageCounter,
   FeatureDisabledError,
   AiValidationError,
   OutputGuardrailError,
+  QuotaExceededError,
 } from './session_guard.js';
 import { AiProviderUnavailableError } from './types.js';
 
@@ -166,6 +169,12 @@ export class AiOrchestrator {
         !sanitizationResult.acceptedExperienceText
       ) {
         // Instruction-only, attack-only, or ambiguous inputs consume 0 quota and 0 leases
+        await incrementTenantUsageCounter(
+          db,
+          sessionContext.tenantId,
+          getCurrentMonthKey(),
+          'insufficient_context'
+        ).catch(() => {});
         return {
           status: 'insufficient_context',
           draft: null,
@@ -184,6 +193,12 @@ export class AiOrchestrator {
 
       if (allegationCheck.isAllegationDetected) {
         // Third-party smears consume 0 quota, 0 leases, and 0 provider calls
+        await incrementTenantUsageCounter(
+          db,
+          sessionContext.tenantId,
+          getCurrentMonthKey(),
+          'insufficient_context'
+        ).catch(() => {});
         return {
           status: 'insufficient_context',
           draft: null,
@@ -204,6 +219,12 @@ export class AiOrchestrator {
         }
 
         // Semantic failures (spam, mash, low diversity) consume 0 quota and 0 leases
+        await incrementTenantUsageCounter(
+          db,
+          sessionContext.tenantId,
+          getCurrentMonthKey(),
+          'insufficient_context'
+        ).catch(() => {});
         return {
           status: 'insufficient_context',
           draft: null,
@@ -283,6 +304,12 @@ export class AiOrchestrator {
       if (aiResult.status === 'insufficient_context' || !aiResult.draft) {
         // Provider indicated insufficient context; release lease and return live quota
         const liveQuota = await releaseSessionLease(db, sessionId, lockToken);
+        await incrementTenantUsageCounter(
+          db,
+          sessionContext.tenantId,
+          getCurrentMonthKey(),
+          'insufficient_context'
+        ).catch(() => {});
         return {
           status: 'insufficient_context',
           draft: null,
@@ -299,6 +326,12 @@ export class AiOrchestrator {
       );
 
       if (!guardrailResult.isValid) {
+        await incrementTenantUsageCounter(
+          db,
+          sessionContext.tenantId,
+          getCurrentMonthKey(),
+          'guardrail_rejected'
+        ).catch(() => {});
         throw new OutputGuardrailError(
           guardrailResult.message,
           guardrailResult.reasonCode
@@ -338,6 +371,14 @@ export class AiOrchestrator {
     } catch (settleErr) {
       // Release lease with dual-predicate fencing upon transaction abort
       await releaseSessionLease(db, sessionId, lockToken).catch(() => {});
+      if (settleErr instanceof QuotaExceededError) {
+        await incrementTenantUsageCounter(
+          db,
+          sessionContext.tenantId,
+          getCurrentMonthKey(),
+          'quota_blocked'
+        ).catch(() => {});
+      }
       throw settleErr;
     }
   }

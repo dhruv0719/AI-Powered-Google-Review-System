@@ -4,23 +4,25 @@ import { getDb } from '../db/index.js';
 import {
   privateFeedback,
   privateFeedbackServices,
-  locations,
 } from '../drizzle/schema.js';
 import {
   FeedbackQuerySchema,
-  UpdateFeedbackStatusSchema,
   ErrorCodes,
   FeedbackListResponseDTO,
   PrivateFeedbackDTO,
   FeedbackStatus,
 } from '@review-system/shared';
-import { requireAuth } from '../plugins/auth.js';
-import { verifyTenantOwner } from '../utils/tenant_auth.js';
+import { requirePlatformAdmin } from '../plugins/auth.js';
+import { verifyOperatorTenant } from '../utils/tenant_auth.js';
 
+/**
+ * Historical Private Feedback Routes (STRICTLY READ-ONLY).
+ * Write endpoints are retired; existing records remain preserved and queryable by the operator.
+ */
 export const feedbackRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  fastify.addHook('preHandler', requireAuth);
+  fastify.addHook('preHandler', requirePlatformAdmin);
 
-  // 1. List private feedback for tenant (paginated, with location and status filters)
+  // List historical private feedback for tenant (paginated, with location and status filters)
   fastify.get(
     '/:tenantId/feedback',
     async (
@@ -39,8 +41,8 @@ export const feedbackRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const ownerCtx = await verifyTenantOwner(db, userId, tenantId, reply);
-      if (!ownerCtx) return;
+      const operatorCtx = await verifyOperatorTenant(db, userId, tenantId, reply);
+      if (!operatorCtx) return;
 
       const queryParse = FeedbackQuerySchema.safeParse(request.query);
       if (!queryParse.success) {
@@ -58,7 +60,6 @@ export const feedbackRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
 
       const { locationId, status, page = 1, limit = 20 } = queryParse.data;
 
-      // Build where conditions
       const conditions = [eq(privateFeedback.tenantId, tenantId)];
 
       if (locationId) {
@@ -71,7 +72,6 @@ export const feedbackRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
 
       const whereClause = and(...conditions);
 
-      // Count total
       const [countResult] = await db
         .select({ count: sql<number>`count(*)::int` })
         .from(privateFeedback)
@@ -80,7 +80,6 @@ export const feedbackRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const total = countResult?.count || 0;
       const offset = (page - 1) * limit;
 
-      // Select feedback rows ordered by creation desc, id desc
       const rows = await db
         .select()
         .from(privateFeedback)
@@ -97,7 +96,6 @@ export const feedbackRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
         return reply.status(200).send(response);
       }
 
-      // Fetch snapshotted services for all retrieved feedback items
       const feedbackIds = rows.map((r) => r.id);
       const serviceRows = await db
         .select({
@@ -146,102 +144,6 @@ export const feedbackRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       };
 
       return reply.status(200).send(response);
-    }
-  );
-
-  // 2. Update feedback status (reviewed or archived)
-  fastify.patch(
-    '/:tenantId/feedback/:feedbackId',
-    async (
-      request: FastifyRequest<{
-        Params: { tenantId: string; feedbackId: string };
-      }>,
-      reply: FastifyReply
-    ) => {
-      const { tenantId, feedbackId } = request.params;
-      const db = getDb();
-      const userId = request.user!.id;
-
-      const ownerCtx = await verifyTenantOwner(db, userId, tenantId, reply);
-      if (!ownerCtx) return;
-
-      const parseResult = UpdateFeedbackStatusSchema.safeParse(request.body);
-      if (!parseResult.success) {
-        return reply.status(400).send({
-          error: {
-            code: ErrorCodes.VALIDATION_ERROR,
-            message: 'Invalid feedback status update',
-            details: parseResult.error.issues.map((i) => ({
-              field: i.path.join('.'),
-              issue: i.message,
-            })),
-          },
-        });
-      }
-
-      const targetStatus = parseResult.data.status;
-
-      const [existing] = await db
-        .select()
-        .from(privateFeedback)
-        .where(and(eq(privateFeedback.id, feedbackId), eq(privateFeedback.tenantId, tenantId)))
-        .limit(1);
-
-      if (!existing) {
-        return reply.status(404).send({
-          error: {
-            code: ErrorCodes.VALIDATION_ERROR,
-            message: 'Feedback record not found',
-          },
-        });
-      }
-
-      // Invariant check: Cannot reopen an archived feedback
-      if (existing.status === 'archived' && targetStatus !== 'archived') {
-        return reply.status(400).send({
-          error: {
-            code: ErrorCodes.INVALID_STATUS_TRANSITION,
-            message: 'Archived feedback cannot be reopened or modified',
-          },
-        });
-      }
-
-      const [updated] = await db
-        .update(privateFeedback)
-        .set({
-          status: targetStatus,
-          updatedAt: new Date(),
-        })
-        .where(eq(privateFeedback.id, feedbackId))
-        .returning();
-
-      // Fetch snapshotted services
-      const serviceRows = await db
-        .select({
-          serviceId: privateFeedbackServices.serviceId,
-          serviceName: privateFeedbackServices.serviceNameSnapshot,
-        })
-        .from(privateFeedbackServices)
-        .where(eq(privateFeedbackServices.feedbackId, feedbackId));
-
-      const dto: PrivateFeedbackDTO = {
-        id: updated.id,
-        tenantId: updated.tenantId,
-        locationId: updated.locationId,
-        campaignId: updated.campaignId,
-        rating: updated.rating,
-        feedbackText: updated.feedbackText,
-        customerContact: updated.customerContact,
-        consentGiven: updated.consentGiven,
-        consentAt: updated.consentAt.toISOString(),
-        consentVersion: updated.consentVersion,
-        status: updated.status as FeedbackStatus,
-        services: serviceRows.map((s) => ({ serviceId: s.serviceId, name: s.serviceName })),
-        createdAt: updated.createdAt.toISOString(),
-        updatedAt: updated.updatedAt.toISOString(),
-      };
-
-      return reply.status(200).send(dto);
     }
   );
 };

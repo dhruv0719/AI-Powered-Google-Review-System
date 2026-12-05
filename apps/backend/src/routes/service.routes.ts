@@ -8,11 +8,12 @@ import {
   ErrorCodes,
   ServiceDTO,
 } from '@review-system/shared';
-import { requireAuth } from '../plugins/auth.js';
-import { verifyLocationOwnership } from '../utils/tenant_auth.js';
+import { requirePlatformAdmin } from '../plugins/auth.js';
+import { verifyOperatorLocation, isValidUuid } from '../utils/tenant_auth.js';
+import { recordAdminAuditLog } from '../utils/audit.js';
 
 export const serviceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  fastify.addHook('preHandler', requireAuth);
+  fastify.addHook('preHandler', requirePlatformAdmin);
 
   // 1. List services for a location
   fastify.get(
@@ -29,7 +30,7 @@ export const serviceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       const db = getDb();
       const userId = request.user!.id;
 
-      const ok = await verifyLocationOwnership(db, userId, tenantId, locationId, reply);
+      const ok = await verifyOperatorLocation(db, userId, tenantId, locationId, reply);
       if (!ok) return;
 
       const conditions = [
@@ -76,7 +77,7 @@ export const serviceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       const db = getDb();
       const userId = request.user!.id;
 
-      const ok = await verifyLocationOwnership(db, userId, tenantId, locationId, reply);
+      const ok = await verifyOperatorLocation(db, userId, tenantId, locationId, reply);
       if (!ok) return;
 
       const parseResult = CreateServiceSchema.safeParse(request.body);
@@ -96,17 +97,32 @@ export const serviceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       const body = parseResult.data;
 
       // Composite foreign key enforces (tenantId, locationId) -> locations(tenantId, id)
-      const [newService] = await db
-        .insert(services)
-        .values({
-          tenantId,
-          locationId,
-          name: body.name,
-          description: body.description || null,
-          displayOrder: body.displayOrder || 0,
-          isActive: true,
-        })
-        .returning();
+      const [newService] = await db.transaction(async (tx) => {
+        const inserted = await tx
+          .insert(services)
+          .values({
+            tenantId,
+            locationId,
+            name: body.name,
+            description: body.description || null,
+            displayOrder: body.displayOrder || 0,
+            isActive: true,
+          })
+          .returning();
+
+        await recordAdminAuditLog(tx, {
+          actorUserId: request.user!.id,
+          actorEmail: request.user!.email,
+          action: 'service.created',
+          targetTenantId: tenantId,
+          targetEntityType: 'service',
+          targetEntityId: inserted[0]!.id,
+          metadata: { locationId, serviceId: inserted[0]!.id },
+          ipAddress: request.clientIp ?? request.ip ?? null,
+        });
+
+        return inserted;
+      });
 
       const dto: ServiceDTO = {
         id: newService.id,
@@ -137,8 +153,17 @@ export const serviceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       const db = getDb();
       const userId = request.user!.id;
 
-      const ok = await verifyLocationOwnership(db, userId, tenantId, locationId, reply);
+      const ok = await verifyOperatorLocation(db, userId, tenantId, locationId, reply);
       if (!ok) return;
+
+      if (!isValidUuid(serviceId)) {
+        return reply.status(404).send({
+          error: {
+            code: ErrorCodes.SERVICE_NOT_FOUND,
+            message: 'Service not found or does not belong to this location',
+          },
+        });
+      }
 
       const [s] = await db
         .select()
@@ -190,8 +215,17 @@ export const serviceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       const db = getDb();
       const userId = request.user!.id;
 
-      const ok = await verifyLocationOwnership(db, userId, tenantId, locationId, reply);
+      const ok = await verifyOperatorLocation(db, userId, tenantId, locationId, reply);
       if (!ok) return;
+
+      if (!isValidUuid(serviceId)) {
+        return reply.status(404).send({
+          error: {
+            code: ErrorCodes.SERVICE_NOT_FOUND,
+            message: 'Service not found or does not belong to this location',
+          },
+        });
+      }
 
       const parseResult = UpdateServiceSchema.safeParse(request.body);
       if (!parseResult.success) {
@@ -236,11 +270,26 @@ export const serviceRoutes: FastifyPluginAsync = async (fastify: FastifyInstance
       if (body.displayOrder !== undefined) updateData.displayOrder = body.displayOrder;
       if (body.isActive !== undefined) updateData.isActive = body.isActive;
 
-      const [updated] = await db
-        .update(services)
-        .set(updateData)
-        .where(eq(services.id, serviceId))
-        .returning();
+      const [updated] = await db.transaction(async (tx) => {
+        const rows = await tx
+          .update(services)
+          .set(updateData)
+          .where(eq(services.id, serviceId))
+          .returning();
+
+        await recordAdminAuditLog(tx, {
+          actorUserId: request.user!.id,
+          actorEmail: request.user!.email,
+          action: 'service.updated',
+          targetTenantId: tenantId,
+          targetEntityType: 'service',
+          targetEntityId: rows[0]!.id,
+          metadata: { locationId, serviceId: rows[0]!.id, isActive: rows[0]!.isActive },
+          ipAddress: request.clientIp ?? request.ip ?? null,
+        });
+
+        return rows;
+      });
 
       const dto: ServiceDTO = {
         id: updated.id,

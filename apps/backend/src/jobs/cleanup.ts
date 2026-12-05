@@ -1,5 +1,5 @@
 import { sql, inArray } from 'drizzle-orm';
-import { ephemeralSessions, privateFeedback, privateFeedbackServices } from '../drizzle/schema.js';
+import { ephemeralSessions, privateFeedback, privateFeedbackServices, sessions } from '../drizzle/schema.js';
 
 let startupTimer: NodeJS.Timeout | null = null;
 let cleanupIntervalTimer: NodeJS.Timeout | null = null;
@@ -13,11 +13,12 @@ let isRunning = false;
  */
 export async function runCleanupNow(db: any): Promise<{
   deletedSessions: number;
+  deletedAuthSessions: number;
   purgedContacts: number;
   purgedFeedback: number;
 }> {
   if (isRunning) {
-    return { deletedSessions: 0, purgedContacts: 0, purgedFeedback: 0 };
+    return { deletedSessions: 0, deletedAuthSessions: 0, purgedContacts: 0, purgedFeedback: 0 };
   }
 
   isRunning = true;
@@ -106,15 +107,39 @@ export async function runCleanupNow(db: any): Promise<{
       if (count < 500) break;
     }
 
+    // 4. Purge expired operator sessions in batches (preserves admin_audit_logs permanently)
+    let deletedAuthSessions = 0;
+    let authSessionBatches = 0;
+    while (authSessionBatches < MAX_BATCHES) {
+      authSessionBatches++;
+      const count = await db.transaction(async (tx: any) => {
+        const expired = await tx
+          .select({ tokenHash: sessions.tokenHash })
+          .from(sessions)
+          .where(sql`${sessions.expiresAt} <= NOW()`)
+          .limit(500);
+
+        if (expired.length === 0) return 0;
+
+        const hashes = expired.map((s: any) => s.tokenHash);
+        await tx.delete(sessions).where(inArray(sessions.tokenHash, hashes));
+        return hashes.length;
+      });
+
+      deletedAuthSessions += count;
+      if (count < 500) break;
+    }
+
     return {
       deletedSessions,
+      deletedAuthSessions,
       purgedContacts,
       purgedFeedback,
     };
   } catch (err) {
     // Log error without crashing process
     console.error('[CleanupJob] Error executing scheduled cleanup:', err);
-    return { deletedSessions: 0, purgedContacts: 0, purgedFeedback: 0 };
+    return { deletedSessions: 0, deletedAuthSessions: 0, purgedContacts: 0, purgedFeedback: 0 };
   } finally {
     isRunning = false;
   }

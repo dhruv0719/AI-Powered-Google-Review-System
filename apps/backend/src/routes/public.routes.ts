@@ -36,6 +36,8 @@ import {
   OutputGuardrailError,
   QuotaExceededError,
   TenantSuspendedError,
+  getCurrentMonthKey,
+  incrementTenantUsageCounter,
 } from '../ai/session_guard.js';
 import {
   AiProviderTimeoutError,
@@ -431,6 +433,8 @@ export const publicRoutes: FastifyPluginAsync<PublicRoutesOptions> = async (
           })
           .returning();
 
+        await incrementTenantUsageCounter(tx, candidate.tenantId, getCurrentMonthKey(), 'sessions_created');
+
         return { session: newSession, rawToken };
       });
 
@@ -496,6 +500,17 @@ export const publicRoutes: FastifyPluginAsync<PublicRoutesOptions> = async (
       // CSRF Origin validation
       if (!validatePublicOrigin(request, reply)) {
         return;
+      }
+
+      // Enforce ENABLE_PRIVATE_FEEDBACK_INGEST feature gate (defaults to false).
+      // Historical private_feedback rows and operator read access remain preserved.
+      if (!getEnv().ENABLE_PRIVATE_FEEDBACK_INGEST) {
+        return reply.status(403).send({
+          error: {
+            code: ErrorCodes.FEATURE_DISABLED,
+            message: 'Private feedback submissions are currently disabled.',
+          },
+        });
       }
 
       const { code } = request.params;
@@ -855,7 +870,7 @@ export const publicRoutes: FastifyPluginAsync<PublicRoutesOptions> = async (
       return reply.status(429).send({
         error: {
           code: ErrorCodes.QUOTA_EXCEEDED,
-          message: 'Draft generation quota exceeded for this session',
+          message: err.message || 'Draft generation quota exceeded for this session',
         },
       });
     }

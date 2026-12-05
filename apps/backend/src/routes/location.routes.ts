@@ -8,11 +8,12 @@ import {
   ErrorCodes,
   LocationDTO,
 } from '@review-system/shared';
-import { requireAuth } from '../plugins/auth.js';
-import { verifyTenantOwner } from '../utils/tenant_auth.js';
+import { requirePlatformAdmin } from '../plugins/auth.js';
+import { verifyOperatorTenant, isValidUuid } from '../utils/tenant_auth.js';
+import { recordAdminAuditLog } from '../utils/audit.js';
 
 export const locationRoutes: FastifyPluginAsync = async (fastify: FastifyInstance) => {
-  fastify.addHook('preHandler', requireAuth);
+  fastify.addHook('preHandler', requirePlatformAdmin);
 
   // 1. List locations for a tenant
   fastify.get(
@@ -29,7 +30,7 @@ export const locationRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const tenantCheck = await verifyTenantOwner(db, userId, tenantId, reply);
+      const tenantCheck = await verifyOperatorTenant(db, userId, tenantId, reply);
       if (!tenantCheck) return;
 
       const conditions = [eq(locations.tenantId, tenantId)];
@@ -76,7 +77,7 @@ export const locationRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const tenantCheck = await verifyTenantOwner(db, userId, tenantId, reply);
+      const tenantCheck = await verifyOperatorTenant(db, userId, tenantId, reply);
       if (!tenantCheck) return;
 
       const parseResult = CreateLocationSchema.safeParse(request.body);
@@ -135,6 +136,21 @@ export const locationRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
           })
           .returning();
 
+        await recordAdminAuditLog(tx, {
+          actorUserId: request.user!.id,
+          actorEmail: request.user!.email,
+          action: 'location.created',
+          targetTenantId: tenantId,
+          targetEntityType: 'location',
+          targetEntityId: newLocation.id,
+          metadata: {
+            locationId: newLocation.id,
+            isPrimary: newLocation.isPrimary,
+            hasGoogleReviewUrl: Boolean(newLocation.googleReviewUrl),
+          },
+          ipAddress: request.clientIp ?? request.ip ?? null,
+        });
+
         return newLocation;
       });
 
@@ -170,8 +186,17 @@ export const locationRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const tenantCheck = await verifyTenantOwner(db, userId, tenantId, reply);
+      const tenantCheck = await verifyOperatorTenant(db, userId, tenantId, reply);
       if (!tenantCheck) return;
+
+      if (!isValidUuid(locationId)) {
+        return reply.status(404).send({
+          error: {
+            code: ErrorCodes.LOCATION_NOT_FOUND,
+            message: 'Location not found or does not belong to this business',
+          },
+        });
+      }
 
       const [loc] = await db
         .select()
@@ -226,8 +251,17 @@ export const locationRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
       const db = getDb();
       const userId = request.user!.id;
 
-      const tenantCheck = await verifyTenantOwner(db, userId, tenantId, reply);
+      const tenantCheck = await verifyOperatorTenant(db, userId, tenantId, reply);
       if (!tenantCheck) return;
+
+      if (!isValidUuid(locationId)) {
+        return reply.status(404).send({
+          error: {
+            code: ErrorCodes.LOCATION_NOT_FOUND,
+            message: 'Location not found',
+          },
+        });
+      }
 
       const parseResult = UpdateLocationSchema.safeParse(request.body);
       if (!parseResult.success) {
@@ -423,6 +457,23 @@ export const locationRoutes: FastifyPluginAsync = async (fastify: FastifyInstanc
             .set({ isPrimary: true, updatedAt: new Date() })
             .where(eq(locations.id, newPrimaryLocationIdToPromote));
         }
+
+        await recordAdminAuditLog(tx, {
+          actorUserId: request.user!.id,
+          actorEmail: request.user!.email,
+          action: 'location.updated',
+          targetTenantId: tenantId,
+          targetEntityType: 'location',
+          targetEntityId: updated.id,
+          metadata: {
+            locationId: updated.id,
+            isPrimary: updated.isPrimary,
+            isActive: updated.isActive,
+            hasGoogleReviewUrl: Boolean(updated.googleReviewUrl),
+            replacementPrimaryLocationId: newPrimaryLocationIdToPromote ?? null,
+          },
+          ipAddress: request.clientIp ?? request.ip ?? null,
+        });
 
         return { updated };
       });

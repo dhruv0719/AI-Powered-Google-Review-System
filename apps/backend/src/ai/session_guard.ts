@@ -7,6 +7,69 @@ import {
   locations,
   qrCampaigns,
 } from '../drizzle/schema.js';
+import { getEnv } from '../config/env.js';
+
+export type TenantUsageMetric =
+  | 'insufficient_context'
+  | 'guardrail_rejected'
+  | 'quota_blocked'
+  | 'sessions_created';
+
+export function getCurrentMonthKey(now: Date = new Date()): string {
+  return now.toISOString().slice(0, 7);
+}
+
+/**
+ * Atomically increments a non-PII monthly telemetry/quota counter for a tenant.
+ * Never consumes billable draft quota (`drafts_generated` is updated solely inside `settleDraftGeneration`).
+ */
+export async function incrementTenantUsageCounter(
+  dbOrTx: any,
+  tenantId: string,
+  monthKey: string,
+  metric: TenantUsageMetric
+): Promise<void> {
+  if (metric === 'insufficient_context') {
+    await dbOrTx.execute(sql`
+      INSERT INTO tenant_ai_usage_monthly (tenant_id, month_key, insufficient_context_count, updated_at)
+      VALUES (${tenantId}, ${monthKey}, 1, clock_timestamp())
+      ON CONFLICT (tenant_id, month_key) DO UPDATE
+      SET insufficient_context_count = tenant_ai_usage_monthly.insufficient_context_count + 1,
+          updated_at = clock_timestamp();
+    `);
+    return;
+  }
+
+  if (metric === 'guardrail_rejected') {
+    await dbOrTx.execute(sql`
+      INSERT INTO tenant_ai_usage_monthly (tenant_id, month_key, guardrail_rejected_count, updated_at)
+      VALUES (${tenantId}, ${monthKey}, 1, clock_timestamp())
+      ON CONFLICT (tenant_id, month_key) DO UPDATE
+      SET guardrail_rejected_count = tenant_ai_usage_monthly.guardrail_rejected_count + 1,
+          updated_at = clock_timestamp();
+    `);
+    return;
+  }
+
+  if (metric === 'quota_blocked') {
+    await dbOrTx.execute(sql`
+      INSERT INTO tenant_ai_usage_monthly (tenant_id, month_key, quota_blocked_count, updated_at)
+      VALUES (${tenantId}, ${monthKey}, 1, clock_timestamp())
+      ON CONFLICT (tenant_id, month_key) DO UPDATE
+      SET quota_blocked_count = tenant_ai_usage_monthly.quota_blocked_count + 1,
+          updated_at = clock_timestamp();
+    `);
+    return;
+  }
+
+  await dbOrTx.execute(sql`
+    INSERT INTO tenant_ai_usage_monthly (tenant_id, month_key, sessions_created, updated_at)
+    VALUES (${tenantId}, ${monthKey}, 1, clock_timestamp())
+    ON CONFLICT (tenant_id, month_key) DO UPDATE
+    SET sessions_created = tenant_ai_usage_monthly.sessions_created + 1,
+        updated_at = clock_timestamp();
+  `);
+}
 
 // --- Error Classes ---
 
@@ -232,10 +295,35 @@ export async function checkSessionAndReplay(
     };
   }
 
-  // 6. Quota Pre-check for new draft
+  // 6. Session Quota Pre-check for new draft
   const currentQuota = Number(row.generations_remaining);
   if (currentQuota <= 0) {
     throw new QuotaExceededError();
+  }
+
+  // 7. Tenant Monthly AI Quota Pre-check (replays already bypassed above)
+  const monthKey = getCurrentMonthKey();
+  const monthlyRows = await db.execute(sql`
+    SELECT
+      s.ai_monthly_quota,
+      COALESCE(u.drafts_generated, 0) AS drafts_generated
+    FROM tenants t
+    LEFT JOIN subscriptions s ON s.tenant_id = t.id
+    LEFT JOIN tenant_ai_usage_monthly u
+      ON u.tenant_id = t.id AND u.month_key = ${monthKey}
+    WHERE t.id = ${row.tenant_id}
+    LIMIT 1;
+  `);
+  const monthlyRow = (monthlyRows.rows || monthlyRows)[0];
+  const effectiveMonthlyQuota =
+    monthlyRow?.ai_monthly_quota !== undefined && monthlyRow?.ai_monthly_quota !== null
+      ? Number(monthlyRow.ai_monthly_quota)
+      : getEnv().DEFAULT_TENANT_AI_MONTHLY_QUOTA;
+  const currentMonthlyDrafts = Number(monthlyRow?.drafts_generated ?? 0);
+
+  if (effectiveMonthlyQuota <= 0 || currentMonthlyDrafts >= effectiveMonthlyQuota) {
+    await incrementTenantUsageCounter(db, row.tenant_id, monthKey, 'quota_blocked').catch(() => {});
+    throw new QuotaExceededError('Monthly AI generation quota exceeded for this business');
   }
 
   return {
@@ -447,7 +535,41 @@ export async function settleDraftGeneration(
     }
     const newGenerationsRemaining = Number(updated.generations_remaining);
 
-    // 6. Atomic Draft Insertion
+    // 6. Atomic Monthly Tenant Quota Settlement (strict monotonic hierarchy after T -> L -> C -> S)
+    const monthKey = getCurrentMonthKey();
+    await tx.execute(sql`
+      INSERT INTO tenant_ai_usage_monthly (tenant_id, month_key, drafts_generated, updated_at)
+      VALUES (${params.tenantId}, ${monthKey}, 0, clock_timestamp())
+      ON CONFLICT (tenant_id, month_key) DO NOTHING;
+    `);
+
+    const subRows = await tx.execute(sql`
+      SELECT ai_monthly_quota
+      FROM subscriptions
+      WHERE tenant_id = ${params.tenantId}
+      FOR SHARE;
+    `);
+    const subRow = (subRows.rows || subRows)[0];
+    const effectiveMonthlyQuota =
+      subRow?.ai_monthly_quota !== undefined && subRow?.ai_monthly_quota !== null
+        ? Number(subRow.ai_monthly_quota)
+        : getEnv().DEFAULT_TENANT_AI_MONTHLY_QUOTA;
+
+    const usageUpdateResult = await tx.execute(sql`
+      UPDATE tenant_ai_usage_monthly
+      SET drafts_generated = drafts_generated + 1,
+          updated_at = clock_timestamp()
+      WHERE tenant_id = ${params.tenantId}
+        AND month_key = ${monthKey}
+        AND drafts_generated < ${effectiveMonthlyQuota}
+      RETURNING drafts_generated;
+    `);
+    const updatedUsage = (usageUpdateResult.rows || usageUpdateResult)[0];
+    if (!updatedUsage) {
+      throw new QuotaExceededError('Monthly AI generation quota exceeded for this business');
+    }
+
+    // 7. Atomic Draft Insertion
     const insertResult = await tx.execute(sql`
       INSERT INTO ephemeral_session_drafts (
         id,
