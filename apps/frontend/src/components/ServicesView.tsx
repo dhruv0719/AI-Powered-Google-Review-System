@@ -20,6 +20,13 @@ export function ServicesView({ tenantId, location, onBack }: ServicesViewProps) 
   const [displayOrder, setDisplayOrder] = useState('0');
   const [submitting, setSubmitting] = useState(false);
 
+  // Edit service state
+  const [editingServiceId, setEditingServiceId] = useState<string | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editDisplayOrder, setEditDisplayOrder] = useState('0');
+  const [savingEdit, setSavingEdit] = useState(false);
+
   const fetchServices = async () => {
     try {
       setLoading(true);
@@ -72,6 +79,38 @@ export function ServicesView({ tenantId, location, onBack }: ServicesViewProps) 
     }
   };
 
+  const startEditService = (svc: ServiceDTO) => {
+    setEditingServiceId(svc.id);
+    setEditName(svc.name);
+    setEditDescription(svc.description || '');
+    setEditDisplayOrder(String(svc.displayOrder ?? 0));
+    setError(null);
+  };
+
+  const handleSaveServiceEdit = async (e: React.FormEvent, serviceId: string) => {
+    e.preventDefault();
+    if (!editName.trim()) {
+      setError('Service name is required.');
+      return;
+    }
+
+    try {
+      setSavingEdit(true);
+      setError(null);
+      await api.updateService(tenantId, location.id, serviceId, {
+        name: editName.trim(),
+        description: editDescription.trim() || null,
+        displayOrder: parseInt(editDisplayOrder, 10) || 0,
+      });
+      setEditingServiceId(null);
+      await fetchServices();
+    } catch (err: any) {
+      setError(err.message || 'Failed to update service');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
+
   return (
     <div style={{ maxWidth: '800px', margin: '0 auto', fontFamily: 'sans-serif' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '20px' }}>
@@ -91,7 +130,7 @@ export function ServicesView({ tenantId, location, onBack }: ServicesViewProps) 
           </button>
           <h2 style={{ margin: 0 }}>Services for {location.name}</h2>
           <p style={{ margin: '4px 0 0 0', color: '#6b7280', fontSize: '14px' }}>
-            Configure services offered at this physical location. These will appear as selection chips in the future review assistant.
+            Configure services offered at this physical location. These will appear as selection chips in the AI review assistant.
           </p>
         </div>
       </div>
@@ -105,7 +144,7 @@ export function ServicesView({ tenantId, location, onBack }: ServicesViewProps) 
       {/* Add Service Card */}
       <div style={{ border: '1px solid #e5e7eb', borderRadius: '8px', padding: '16px', marginBottom: '24px', backgroundColor: '#f9fafb' }}>
         <h3 style={{ margin: '0 0 12px 0', fontSize: '16px' }}>Add New Service</h3>
-        <form onSubmit={handleCreate} style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 100px auto', gap: '8px', alignItems: 'flex-end' }}>
+        <form onSubmit={handleCreate} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '8px', alignItems: 'flex-end' }}>
           <div>
             <label style={{ display: 'block', fontSize: '12px', color: '#4b5563', marginBottom: '4px' }}>Service Name *</label>
             <input
@@ -189,50 +228,131 @@ export function ServicesView({ tenantId, location, onBack }: ServicesViewProps) 
         </div>
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-          {services.map((svc) => (
-            <div
-              key={svc.id}
-              style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                padding: '12px 16px',
-                border: '1px solid #e5e7eb',
-                borderRadius: '6px',
-                backgroundColor: svc.isActive ? '#fff' : '#f9fafb',
-                opacity: svc.isActive ? 1 : 0.7,
-              }}
-            >
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                  <span style={{ fontWeight: 600 }}>{svc.name}</span>
-                  {!svc.isActive && (
-                    <span style={{ fontSize: '11px', padding: '2px 6px', backgroundColor: '#fee2e2', color: '#991b1b', borderRadius: '4px' }}>
-                      Deactivated
-                    </span>
-                  )}
-                  <span style={{ fontSize: '11px', color: '#9ca3af' }}>Order: {svc.displayOrder}</span>
-                </div>
-                {svc.description && (
-                  <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: '#4b5563' }}>{svc.description}</p>
-                )}
-              </div>
-              <button
-                onClick={() => handleToggleActive(svc)}
+          {services.map((svc) => {
+            const isEditing = editingServiceId === svc.id;
+            return (
+              <div
+                key={svc.id}
                 style={{
-                  padding: '4px 12px',
-                  fontSize: '12px',
-                  backgroundColor: svc.isActive ? '#fee2e2' : '#ecfdf5',
-                  color: svc.isActive ? '#991b1b' : '#065f46',
-                  border: `1px solid ${svc.isActive ? '#fca5a5' : '#a7f3d0'}`,
-                  borderRadius: '4px',
-                  cursor: 'pointer',
+                  padding: '12px 16px',
+                  border: '1px solid #e5e7eb',
+                  borderRadius: '6px',
+                  backgroundColor: svc.isActive ? '#fff' : '#f9fafb',
+                  opacity: svc.isActive ? 1 : 0.75,
                 }}
               >
-                {svc.isActive ? 'Deactivate' : 'Reactivate'}
-              </button>
-            </div>
-          ))}
+                {isEditing ? (
+                  <form
+                    onSubmit={(e) => handleSaveServiceEdit(e, svc.id)}
+                    style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px', alignItems: 'flex-end' }}
+                  >
+                    <div>
+                      <label htmlFor={`edit-svc-name-${svc.id}`} style={{ display: 'block', fontSize: '12px', color: '#4b5563', marginBottom: '4px' }}>
+                        Service Name *
+                      </label>
+                      <input
+                        id={`edit-svc-name-${svc.id}`}
+                        type="text"
+                        required
+                        value={editName}
+                        onChange={(e) => setEditName(e.target.value)}
+                        style={{ width: '100%', padding: '6px 8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor={`edit-svc-desc-${svc.id}`} style={{ display: 'block', fontSize: '12px', color: '#4b5563', marginBottom: '4px' }}>
+                        Description
+                      </label>
+                      <input
+                        id={`edit-svc-desc-${svc.id}`}
+                        type="text"
+                        value={editDescription}
+                        onChange={(e) => setEditDescription(e.target.value)}
+                        style={{ width: '100%', padding: '6px 8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                    <div>
+                      <label htmlFor={`edit-svc-order-${svc.id}`} style={{ display: 'block', fontSize: '12px', color: '#4b5563', marginBottom: '4px' }}>
+                        Display Order
+                      </label>
+                      <input
+                        id={`edit-svc-order-${svc.id}`}
+                        type="number"
+                        min="0"
+                        max="9999"
+                        value={editDisplayOrder}
+                        onChange={(e) => setEditDisplayOrder(e.target.value)}
+                        style={{ width: '100%', padding: '6px 8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                      />
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', justifyContent: 'flex-end' }}>
+                      <button
+                        type="button"
+                        onClick={() => setEditingServiceId(null)}
+                        style={{ padding: '6px 10px', fontSize: '12px', border: '1px solid #d1d5db', backgroundColor: '#fff', borderRadius: '4px', cursor: 'pointer' }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={savingEdit}
+                        style={{ padding: '6px 12px', fontSize: '12px', border: 'none', backgroundColor: '#2563eb', color: '#fff', borderRadius: '4px', cursor: savingEdit ? 'not-allowed' : 'pointer', fontWeight: 500 }}
+                      >
+                        {savingEdit ? 'Saving...' : 'Save Service'}
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                    <div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span style={{ fontWeight: 600 }}>{svc.name}</span>
+                        {!svc.isActive && (
+                          <span style={{ fontSize: '11px', padding: '2px 6px', backgroundColor: '#fee2e2', color: '#991b1b', borderRadius: '4px' }}>
+                            Deactivated
+                          </span>
+                        )}
+                        <span style={{ fontSize: '11px', color: '#9ca3af' }}>Order: {svc.displayOrder}</span>
+                      </div>
+                      {svc.description && (
+                        <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: '#4b5563' }}>{svc.description}</p>
+                      )}
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px' }}>
+                      <button
+                        onClick={() => startEditService(svc)}
+                        style={{
+                          padding: '4px 10px',
+                          fontSize: '12px',
+                          backgroundColor: '#fff',
+                          color: '#1f2937',
+                          border: '1px solid #d1d5db',
+                          borderRadius: '4px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Edit Service
+                      </button>
+                      <button
+                        onClick={() => handleToggleActive(svc)}
+                        style={{
+                          padding: '4px 12px',
+                          fontSize: '12px',
+                          backgroundColor: svc.isActive ? '#fee2e2' : '#ecfdf5',
+                          color: svc.isActive ? '#991b1b' : '#065f46',
+                          border: `1px solid ${svc.isActive ? '#fca5a5' : '#a7f3d0'}`,
+                          borderRadius: '4px',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {svc.isActive ? 'Deactivate' : 'Reactivate'}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

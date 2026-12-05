@@ -94,7 +94,7 @@ export function CampaignsView({ tenantId, location, onBack }: CampaignsViewProps
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
       {/* Top Header */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
         <div>
           <button
             onClick={onBack}
@@ -263,6 +263,8 @@ export function CampaignsView({ tenantId, location, onBack }: CampaignsViewProps
                   display: 'flex',
                   justifyContent: 'space-between',
                   alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '12px',
                   opacity: isRevoked ? 0.7 : 1,
                 }}
               >
@@ -305,7 +307,7 @@ export function CampaignsView({ tenantId, location, onBack }: CampaignsViewProps
                   </div>
                 </div>
 
-                <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                   {/* Download QR Button */}
                   {!isRevoked && (
                     <button
@@ -413,7 +415,7 @@ export function CampaignsView({ tenantId, location, onBack }: CampaignsViewProps
               Printable QR &mdash; {previewCampaign.name}
             </h4>
             <p style={{ fontSize: '13px', color: '#6b7280', margin: '0 0 16px 0' }}>
-              Scan to leave a Google Review or send private feedback to {location.name}.
+              Scan to launch the AI Google Review assistant for {location.name}.
             </p>
 
             {/* QR Image Preview */}

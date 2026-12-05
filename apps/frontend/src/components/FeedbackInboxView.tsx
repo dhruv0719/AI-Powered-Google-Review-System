@@ -12,7 +12,7 @@ export function FeedbackInboxView({ tenantId, locations }: FeedbackInboxViewProp
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [limit] = useState(10);
-  const [statusFilter, setStatusFilter] = useState<'new' | 'reviewed' | 'archived' | 'all'>('new');
+  const [statusFilter, setStatusFilter] = useState<'new' | 'reviewed' | 'archived' | 'all'>('all');
   const [locationFilter, setLocationFilter] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -40,16 +40,6 @@ export function FeedbackInboxView({ tenantId, locations }: FeedbackInboxViewProp
     fetchFeedback();
   }, [tenantId, statusFilter, locationFilter, page]);
 
-  const handleStatusChange = async (feedbackId: string, nextStatus: 'reviewed' | 'archived') => {
-    try {
-      setError(null);
-      await api.updateFeedbackStatus(tenantId, feedbackId, nextStatus);
-      await fetchFeedback();
-    } catch (err: any) {
-      setError(err.message || 'Failed to update feedback status');
-    }
-  };
-
   const locationMap = new Map(locations.map((loc) => [loc.id, loc.name]));
   const totalPages = Math.max(1, Math.ceil(total / limit));
 
@@ -58,9 +48,9 @@ export function FeedbackInboxView({ tenantId, locations }: FeedbackInboxViewProp
       {/* Header and Filters */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
         <div>
-          <h3 style={{ margin: 0, fontSize: '20px' }}>Private Customer Feedback Inbox</h3>
+          <h3 style={{ margin: 0, fontSize: '20px' }}>Historical Private Feedback (Read-Only)</h3>
           <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: '#6b7280' }}>
-            Direct customer-to-merchant feedback submitted via QR campaigns. Unshared publicly.
+            Archived direct customer-to-merchant feedback preserved for operator reference. New public feedback ingestion is disabled.
           </p>
         </div>
 
@@ -274,40 +264,8 @@ export function FeedbackInboxView({ tenantId, locations }: FeedbackInboxViewProp
                     )}
                   </div>
 
-                  <div style={{ display: 'flex', gap: '8px' }}>
-                    {item.status === 'new' && (
-                      <button
-                        onClick={() => handleStatusChange(item.id, 'reviewed')}
-                        style={{
-                          padding: '4px 10px',
-                          fontSize: '12px',
-                          backgroundColor: '#6b21a8',
-                          color: '#fff',
-                          border: 'none',
-                          borderRadius: '4px',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        Mark Reviewed
-                      </button>
-                    )}
-
-                    {item.status !== 'archived' && (
-                      <button
-                        onClick={() => handleStatusChange(item.id, 'archived')}
-                        style={{
-                          padding: '4px 10px',
-                          fontSize: '12px',
-                          backgroundColor: '#fff',
-                          border: '1px solid #d1d5db',
-                          borderRadius: '4px',
-                          cursor: 'pointer',
-                          color: '#4b5563',
-                        }}
-                      >
-                        Archive
-                      </button>
-                    )}
+                  <div style={{ fontSize: '11px', color: '#6b7280', fontStyle: 'italic' }}>
+                    Historical record &bull; Read-only
                   </div>
                 </div>
               </div>

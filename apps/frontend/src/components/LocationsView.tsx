@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { LocationDTO } from '@review-system/shared';
+import { LocationDTO, isValidGoogleReviewUrl } from '@review-system/shared';
 import { api } from '../api.js';
 
 interface LocationsViewProps {
@@ -50,6 +50,66 @@ export function LocationsView({
   useEffect(() => {
     fetchLocations();
   }, [tenantId, statusFilter]);
+
+  const [editingLocation, setEditingLocation] = useState<LocationDTO | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editAddress, setEditAddress] = useState('');
+  const [editCity, setEditCity] = useState('');
+  const [editState, setEditState] = useState('');
+  const [editPostalCode, setEditPostalCode] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editGoogleReviewUrl, setEditGoogleReviewUrl] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const openEditModal = (loc: LocationDTO) => {
+    setEditingLocation(loc);
+    setEditName(loc.name || '');
+    setEditAddress(loc.address || '');
+    setEditCity(loc.city || '');
+    setEditState(loc.state || '');
+    setEditPostalCode(loc.postalCode || '');
+    setEditPhone(loc.phone || '');
+    setEditGoogleReviewUrl(loc.googleReviewUrl || '');
+    setEditError(null);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingLocation) return;
+    if (!editName.trim()) {
+      setEditError('Location name is required.');
+      return;
+    }
+
+    const trimmedUrl = editGoogleReviewUrl.trim();
+    if (trimmedUrl && !isValidGoogleReviewUrl(trimmedUrl)) {
+      setEditError(
+        'Invalid Google Review URL. Must use HTTPS on an approved Google domain (g.page, search.google.com, maps.app.goo.gl, maps.google.com, google.com).'
+      );
+      return;
+    }
+
+    try {
+      setSavingEdit(true);
+      setEditError(null);
+      await api.updateLocation(tenantId, editingLocation.id, {
+        name: editName.trim(),
+        address: editAddress.trim() || null,
+        city: editCity.trim() || null,
+        state: editState.trim() || null,
+        postalCode: editPostalCode.trim() || null,
+        phone: editPhone.trim() || null,
+        googleReviewUrl: trimmedUrl || null,
+      });
+      setEditingLocation(null);
+      await fetchLocations();
+    } catch (err: any) {
+      setEditError(err.message || 'Failed to update location');
+    } finally {
+      setSavingEdit(false);
+    }
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -334,6 +394,177 @@ export function LocationsView({
         </div>
       )}
 
+      {/* Edit Location & Google Review URL Modal */}
+      {editingLocation && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="edit-location-title"
+          style={{
+            position: 'fixed',
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: 'rgba(15, 23, 42, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '16px',
+            zIndex: 1000,
+          }}
+        >
+          <div
+            style={{
+              backgroundColor: '#fff',
+              borderRadius: '10px',
+              padding: '24px',
+              maxWidth: '560px',
+              width: '100%',
+              maxHeight: '90vh',
+              overflowY: 'auto',
+              boxShadow: '0 20px 25px -5px rgba(0, 0, 0, 0.15)',
+            }}
+          >
+            <h3 id="edit-location-title" style={{ margin: '0 0 6px 0', fontSize: '18px' }}>
+              Edit Location &mdash; {editingLocation.name}
+            </h3>
+            <p style={{ margin: '0 0 16px 0', fontSize: '13px', color: '#6b7280' }}>
+              Update branch contact info and verified HTTPS Google Review link.
+            </p>
+
+            {editError && (
+              <div
+                role="alert"
+                style={{
+                  padding: '10px 12px',
+                  backgroundColor: '#fee2e2',
+                  color: '#b91c1c',
+                  borderRadius: '6px',
+                  fontSize: '13px',
+                  marginBottom: '12px',
+                }}
+              >
+                {editError}
+              </div>
+            )}
+
+            <form onSubmit={handleSaveEdit} style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div>
+                <label htmlFor="edit-loc-name" style={{ display: 'block', fontSize: '13px', fontWeight: 500, marginBottom: '4px' }}>
+                  Location Name *
+                </label>
+                <input
+                  id="edit-loc-name"
+                  type="text"
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                />
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: '8px' }}>
+                <div>
+                  <label htmlFor="edit-loc-address" style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>Address</label>
+                  <input
+                    id="edit-loc-address"
+                    type="text"
+                    value={editAddress}
+                    onChange={(e) => setEditAddress(e.target.value)}
+                    style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-loc-city" style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>City</label>
+                  <input
+                    id="edit-loc-city"
+                    type="text"
+                    value={editCity}
+                    onChange={(e) => setEditCity(e.target.value)}
+                    style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-loc-state" style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>State</label>
+                  <input
+                    id="edit-loc-state"
+                    type="text"
+                    value={editState}
+                    onChange={(e) => setEditState(e.target.value)}
+                    style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-loc-postal" style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>Postal Code</label>
+                  <input
+                    id="edit-loc-postal"
+                    type="text"
+                    value={editPostalCode}
+                    onChange={(e) => setEditPostalCode(e.target.value)}
+                    style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                  />
+                </div>
+              </div>
+
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px' }}>
+                <div>
+                  <label htmlFor="edit-loc-phone" style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>Phone</label>
+                  <input
+                    id="edit-loc-phone"
+                    type="text"
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="edit-loc-google-url" style={{ display: 'block', fontSize: '12px', fontWeight: 500, marginBottom: '4px' }}>
+                    Google Review URL
+                  </label>
+                  <input
+                    id="edit-loc-google-url"
+                    type="url"
+                    placeholder="https://g.page/r/.../review"
+                    value={editGoogleReviewUrl}
+                    onChange={(e) => setEditGoogleReviewUrl(e.target.value)}
+                    style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                  />
+                </div>
+              </div>
+              <span style={{ fontSize: '11px', color: '#6b7280' }}>
+                Must be a valid HTTPS Google Review link (g.page, search.google.com, maps.app.goo.gl, maps.google.com).
+              </span>
+
+              <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '8px', marginTop: '8px' }}>
+                <button
+                  type="button"
+                  onClick={() => setEditingLocation(null)}
+                  style={{ padding: '7px 14px', border: '1px solid #d1d5db', backgroundColor: '#fff', borderRadius: '4px', cursor: 'pointer' }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={savingEdit}
+                  style={{
+                    padding: '7px 16px',
+                    backgroundColor: '#2563eb',
+                    color: '#fff',
+                    border: 'none',
+                    borderRadius: '4px',
+                    cursor: savingEdit ? 'not-allowed' : 'pointer',
+                    fontWeight: 500,
+                  }}
+                >
+                  {savingEdit ? 'Saving Changes...' : 'Save Location Changes'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
       {/* Filter Tabs */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px' }}>
         <h3 style={{ margin: 0, fontSize: '16px' }}>Locations ({locations.length})</h3>
@@ -378,6 +609,8 @@ export function LocationsView({
                 display: 'flex',
                 justifyContent: 'space-between',
                 alignItems: 'flex-start',
+                flexWrap: 'wrap',
+                gap: '12px',
                 opacity: loc.isActive ? 1 : 0.75,
               }}
             >
@@ -455,7 +688,22 @@ export function LocationsView({
                   </button>
                 </div>
 
-                <div style={{ display: 'flex', gap: '6px' }}>
+                <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+                  <button
+                    onClick={() => openEditModal(loc)}
+                    style={{
+                      padding: '4px 8px',
+                      fontSize: '11px',
+                      border: '1px solid #d1d5db',
+                      backgroundColor: '#fff',
+                      color: '#1f2937',
+                      borderRadius: '4px',
+                      cursor: 'pointer',
+                      fontWeight: 500,
+                    }}
+                  >
+                    Edit Location
+                  </button>
                   {loc.isActive && !loc.isPrimary && (
                     <button
                       onClick={() => handleMakePrimary(loc)}

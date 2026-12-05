@@ -466,4 +466,102 @@ describe('QRScanLanding cold-start and resilience tests', () => {
     });
     expect(screen.queryByText(/Loading customer review page/i)).not.toBeInTheDocument();
   });
+
+  it('11. executes complete anonymous customer journey: resolve -> session -> rating + service + optional notes -> generate + regenerate -> copy + open Google Review URL', async () => {
+    const resolveSpy = vi.spyOn(publicApi, 'resolvePublicCampaign').mockResolvedValueOnce(mockCampaign);
+    const sessionSpy = vi.spyOn(publicApi, 'createPublicSession').mockResolvedValueOnce({
+      expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+    });
+    const draftSpy = vi
+      .spyOn(publicApi, 'generateAiDraft')
+      .mockResolvedValueOnce({
+        status: 'generated',
+        draft: 'Excellent wheel alignment work at Apex Car Care!',
+        generationsRemaining: 2,
+        isReplay: false,
+      })
+      .mockResolvedValueOnce({
+        status: 'generated',
+        draft: 'Apex Car Care delivered fast wheel alignment and courteous service.',
+        generationsRemaining: 1,
+        isReplay: false,
+      });
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
+    const mockTab = { closed: false, location: { href: 'about:blank' }, close: vi.fn() };
+    const openSpy = vi.spyOn(window, 'open').mockReturnValue(mockTab as any);
+
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    });
+
+    try {
+      render(
+        <MemoryRouter initialEntries={['/q/q_fullFlow']}>
+          <Routes>
+            <Route path="/q/:code" element={<QRScanLanding />} />
+          </Routes>
+        </MemoryRouter>
+      );
+
+      // 1. Campaign resolved anonymously
+      expect(await screen.findByTestId('business-name')).toHaveTextContent('Apex Car Care');
+      expect(resolveSpy).toHaveBeenCalledWith('q_fullFlow', expect.anything());
+
+      // 2. Customer selects emoji rating & compulsory service (triggers anonymous lazy session)
+      fireEvent.click(screen.getByTestId('star-5'));
+      fireEvent.click(screen.getByRole('button', { name: 'Wheel Alignment' }));
+
+      await waitFor(() => {
+        expect(sessionSpy).toHaveBeenCalledWith('q_fullFlow');
+      });
+
+      // 3. Generate review WITHOUT optional notes
+      fireEvent.click(screen.getByTestId('polish-draft-button'));
+      await waitFor(() => {
+        expect(screen.getByTestId('ai-draft-text')).toHaveValue(
+          'Excellent wheel alignment work at Apex Car Care!'
+        );
+      });
+      expect(draftSpy).toHaveBeenNthCalledWith(
+        1,
+        'q_fullFlow',
+        expect.objectContaining({
+          rating: 5,
+          serviceIds: ['srv_1'],
+        })
+      );
+
+      // 4. Add optional notes & regenerate draft
+      fireEvent.change(screen.getByPlaceholderText(/Tell us about your experience/i), {
+        target: { value: 'Fast service and polite team.' },
+      });
+      fireEvent.click(screen.getByTestId('ai-regenerate-button'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('ai-draft-text')).toHaveValue(
+          'Apex Car Care delivered fast wheel alignment and courteous service.'
+        );
+      });
+      expect(screen.getByTestId('ai-quota-indicator')).toHaveTextContent('1 draft remaining');
+
+      // 5. Copy draft and navigate to Google Review destination
+      fireEvent.click(screen.getByTestId('post-to-google-button'));
+
+      await waitFor(() => {
+        expect(writeTextMock).toHaveBeenCalledWith(
+          'Apex Car Care delivered fast wheel alignment and courteous service.'
+        );
+        expect(openSpy).toHaveBeenCalledWith('about:blank', '_blank');
+        expect(mockTab.location.href).toBe('https://g.page/r/apexcar/review');
+      });
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
 });
