@@ -1,0 +1,23 @@
+# Cloudflare Pages Static Security & SEO Headers
+
+/*
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=()
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com data:; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests
+
+/operator
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Cache-Control: no-store, private
+
+/operator/*
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Cache-Control: no-store, private
+
+/q/*
+  X-Robots-Tag: noindex, nofollow, noarchive
+  Cache-Control: no-store, private
+
+/assets/*
+  Cache-Control: public, max-age=31536000, immutable

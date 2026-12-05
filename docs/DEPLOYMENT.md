@@ -102,3 +102,10 @@ To guarantee zero lock-orphaning and reliable connection pooling, the backend re
    Migrations never execute against a pooled Neon connection. The dedicated single direct connection ensures that advisory locks are never orphaned across connection pool rotations.
 4. **Safe Liveness Probing & Frozen Warm-Up Config:**
    The scheduled warm-up worker strictly calls `/health`. It is prohibited from calling `/ready` to avoid waking Neon PostgreSQL during keep-alive pings. Do not alter the deployed `workers/warmup` cron schedule or Worker configuration.
+
+---
+
+## 4. Cloudflare Zero Trust Access & Pages Security Headers
+
+- Static security and crawler-exclusion headers (`X-Frame-Options`, `X-Content-Type-Options`, `Referrer-Policy`, `Content-Security-Policy`, `X-Robots-Tag` on `/operator*` and `/q/*`) are defined in [`apps/frontend/public/_headers`](../apps/frontend/public/_headers).
+- Exact Cloudflare Zero Trust Access application rules protecting `/operator`, `/operator/*`, `/api/v1/admin/*`, and `/api/v1/auth/*` while leaving `/q/*` and `/api/v1/public/*` publicly unauthenticated are documented in [`docs/CLOUDFLARE_ACCESS_POLICY.md`](./CLOUDFLARE_ACCESS_POLICY.md).
