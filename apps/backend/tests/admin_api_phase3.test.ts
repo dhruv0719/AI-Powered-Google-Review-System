@@ -8,10 +8,12 @@ import {
   privateFeedback,
   privateFeedbackServices,
   services,
+  tenantAiUsageMonthly,
   tenants,
 } from '../src/drizzle/schema.js';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { AiOrchestrator } from '../src/ai/ai_orchestrator.js';
+import { QuotaExceededError } from '../src/ai/session_guard.js';
 import { MockAiProvider } from '../src/ai/adapters/mock_provider.js';
 import { AiProvider } from '../src/ai/adapters/ai_provider.interface.js';
 import { resetEnv } from '../src/config/env.js';
@@ -816,5 +818,184 @@ describe('Phase 3: Operator-Only /api/v1/admin/* API Integration & Security Suit
 
     expect(services).toBeDefined();
     expect(adminAuditLogs).toBeDefined();
+  });
+
+  it('7. reserves monthly AI quota atomically BEFORE provider invocation, handles failure release, and pins UTC monthKey across midnight boundaries', async () => {
+    const op = await seedOperatorAndLogin(app, db, {
+      email: 'phase4-quota-op@platform.test',
+      password: 'OperatorPassword123!',
+    });
+
+    const onboardRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/admin/tenants/onboard',
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+      payload: {
+        business: {
+          displayName: 'Concurrency Studio',
+          brandColor: '#0F172A',
+        },
+        primaryLocation: {
+          name: 'Studio 1',
+          googleReviewUrl: 'https://g.page/r/concurrency-studio/review',
+        },
+        services: [{ name: 'Deep Clean', displayOrder: 1 }],
+        campaign: { name: 'Main QR' },
+      },
+    });
+    expect(onboardRes.statusCode).toBe(201);
+    const { tenant, services: onboardServices, campaign } = onboardRes.json();
+    const tenantId = tenant.id;
+    const serviceId = onboardServices[0].id;
+    const code = campaign.code;
+
+    const quotaPatchRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/v1/admin/tenants/${tenantId}/subscription`,
+      headers: { origin: 'http://localhost' },
+      cookies: { [AuthConstants.COOKIE_NAME]: op.cookie },
+      payload: { aiMonthlyQuota: 1 },
+    });
+    expect(quotaPatchRes.statusCode).toBe(200);
+
+    // Create 3 distinct customer sessions so all 3 race purely on tenant monthly quota (quota = 1)
+    const sessionIds: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      const sRes = await app.inject({
+        method: 'POST',
+        url: `/api/v1/public/qr/${code}/sessions`,
+        headers: { origin: 'http://localhost:5173' },
+      });
+      expect(sRes.statusCode).toBe(201);
+      const rows = await db
+        .select()
+        .from(ephemeralSessions)
+        .where(eq(ephemeralSessions.tenantId, tenantId));
+      // Pick the newest session ID not already collected
+      const next = rows.find((r) => !sessionIds.includes(r.id));
+      sessionIds.push(next!.id);
+    }
+
+    // Barrier provider: tracks exact invocation count BEFORE yielding asynchronously
+    let providerCalls = 0;
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => {
+      releaseBarrier = resolve;
+    });
+    let markEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+
+    const barrierProvider: AiProvider = {
+      async generateDraft() {
+        providerCalls += 1;
+        markEntered();
+        await barrier;
+        return {
+          status: 'generated',
+          draft: 'The deep clean service was thorough and the studio team took great care.',
+          tokenUsage: { promptTokens: 40, completionTokens: 20, totalTokens: 60 },
+        };
+      },
+    };
+
+    const barrierOrchestrator = new AiOrchestrator(barrierProvider);
+
+    const p1 = barrierOrchestrator.generateDraft(db, sessionIds[0]!, {
+      clientDraftId: crypto.randomUUID(),
+      rating: 5,
+      serviceIds: [serviceId],
+      feedback: 'The deep clean service was thorough.',
+    });
+
+    // Wait until request #1 is inside provider.generateDraft (monthly slot already reserved)
+    await entered;
+
+    // Now launch 2 more concurrent requests while #1 is still in-flight BEFORE provider returns
+    const p2 = barrierOrchestrator.generateDraft(db, sessionIds[1]!, {
+      clientDraftId: crypto.randomUUID(),
+      rating: 5,
+      serviceIds: [serviceId],
+      feedback: 'Great team and thorough work.',
+    });
+    const p3 = barrierOrchestrator.generateDraft(db, sessionIds[2]!, {
+      clientDraftId: crypto.randomUUID(),
+      rating: 5,
+      serviceIds: [serviceId],
+      feedback: 'Very clean work overall.',
+    });
+
+    const [r2, r3] = await Promise.allSettled([p2, p3]);
+    expect(r2.status).toBe('rejected');
+    expect(r3.status).toBe('rejected');
+    if (r2.status === 'rejected') expect(r2.reason).toBeInstanceOf(QuotaExceededError);
+    if (r3.status === 'rejected') expect(r3.reason).toBeInstanceOf(QuotaExceededError);
+
+    // CRITICAL INVARIANT: excess concurrent requests MUST NOT have invoked the provider!
+    expect(providerCalls).toBe(1);
+
+    releaseBarrier();
+    const r1 = await p1;
+    expect(r1.status).toBe('generated');
+
+    // Pin UTC monthKey across midnight (2027-01-31T23:59:59Z -> provider error -> releases 2027-01 slot, NOT 2027-02)
+    let simulateFailure = true;
+    const janMidnightProvider: AiProvider = {
+      async generateDraft() {
+        if (simulateFailure) {
+          throw new Error('Transient provider timeout across UTC midnight');
+        }
+        return {
+          status: 'generated',
+          draft: 'Smooth booking and thorough studio cleaning experience.',
+        };
+      },
+    };
+    const janOrchestrator = new AiOrchestrator(janMidnightProvider);
+    const janDate = new Date('2027-01-31T23:59:59.800Z');
+
+    await expect(
+      janOrchestrator.generateDraft(
+        db,
+        sessionIds[1]!,
+        {
+          clientDraftId: crypto.randomUUID(),
+          rating: 5,
+          serviceIds: [serviceId],
+          feedback: 'Smooth booking and cleaning.',
+        },
+        { now: janDate }
+      )
+    ).rejects.toThrow('Transient provider timeout across UTC midnight');
+
+    // Verify 2027-01 usage counter was released back to 0 (no leaked slot in old month)
+    const [janUsageAfterFail] = await db
+      .select()
+      .from(tenantAiUsageMonthly)
+      .where(and(eq(tenantAiUsageMonthly.tenantId, tenantId), eq(tenantAiUsageMonthly.monthKey, '2027-01')));
+    expect(janUsageAfterFail!.draftsGenerated).toBe(0);
+
+    // Retry succeeds cleanly in 2027-01 and settles exactly 1 draft (no double increment)
+    simulateFailure = false;
+    const janSuccess = await janOrchestrator.generateDraft(
+      db,
+      sessionIds[1]!,
+      {
+        clientDraftId: crypto.randomUUID(),
+        rating: 5,
+        serviceIds: [serviceId],
+        feedback: 'Smooth booking and cleaning.',
+      },
+      { now: janDate }
+    );
+    expect(janSuccess.status).toBe('generated');
+
+    const [janUsageAfterSuccess] = await db
+      .select()
+      .from(tenantAiUsageMonthly)
+      .where(and(eq(tenantAiUsageMonthly.tenantId, tenantId), eq(tenantAiUsageMonthly.monthKey, '2027-01')));
+    expect(janUsageAfterSuccess!.draftsGenerated).toBe(1);
   });
 });
