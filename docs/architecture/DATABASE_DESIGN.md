@@ -89,6 +89,12 @@ The database follows a strict **Tenant-Centric** relational model.
 | `display_name` | `VARCHAR(150)` | NOT NULL | Public business name |
 | `logo_url` | `VARCHAR(512)` | NULLABLE | CDN/Storage URL for business logo |
 | `brand_color` | `VARCHAR(7)` | DEFAULT `'#2563EB'` | Hex brand accent color |
+| `business_category` | `VARCHAR(80)` | NULLABLE | Tenant AI profile: business type/category |
+| `business_description` | `VARCHAR(500)` | NULLABLE | Tenant AI profile: what the business does |
+| `brand_voice` | `VARCHAR(30)` | NOT NULL, DEFAULT `'friendly_professional'`, CHECK | Tenant AI profile: tone key |
+| `preferred_language` | `VARCHAR(10)` | NOT NULL, DEFAULT `'en'`, CHECK | Tenant AI profile: default review language |
+| `custom_ai_instructions` | `VARCHAR(1000)` | NULLABLE | Tenant AI profile: stylistic guidance (untrusted data) |
+| `restricted_claims` | `VARCHAR(1000)` | NULLABLE | Tenant AI profile: claims that must never be made |
 | `status` | `VARCHAR(30)` | NOT NULL, DEFAULT `'active'` | `active`, `suspended`, `canceled` |
 | `created_at` | `TIMESTAMPTZ` | NOT NULL, DEFAULT `NOW()` | Account creation timestamp |
 | `updated_at` | `TIMESTAMPTZ` | NOT NULL, DEFAULT `NOW()` | Configuration update timestamp |

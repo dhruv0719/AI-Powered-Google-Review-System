@@ -5,7 +5,7 @@
 | Field | Value |
 |---|---|
 | Document Status | Approved Architecture Baseline v1.1 (Final Pre-Implementation) |
-| Last Updated | 23 November 2026 |
+| Last Updated | 12 December 2026 |
 | Governance | Senior Software Architect / Tech Lead Baseline |
 
 ---
@@ -23,6 +23,8 @@
 | **ADR-007** | Technology Stack | Fastify + TypeScript + Drizzle ORM + PostgreSQL; single-instance in-memory rate limiting for MVP | **Finalized** |
 | **ADR-008** | AI Integration | Configurable `AiProvider` adapter; meaningful-input strategy; gated behind `ENABLE_AI_ASSISTANT` | **Finalized** |
 | **ADR-009** | Private Feedback | Separate product capability with explicit consent, optional contact, and log redaction | **Finalized** |
+| **ADR-010** | Business AI Profiles | Shared engine with tenant-level category, description, brand voice, language, custom guidance, and restricted claims resolved only from the verified QR/session chain | **Finalized** |
+| **ADR-011** | Restricted-Claim Enforcement | Deterministic normalized phrase matching rejects generated drafts containing configured restricted claims, including customer-grounded claims; semantic paraphrase detection is explicitly out of scope | **Finalized** |
 
 ---
 
@@ -51,6 +53,11 @@
   - Feature is gated behind `ENABLE_AI_ASSISTANT=true|false`.
   - If disabled, the UI offers direct Google Review and private feedback routes only.
 - **Testing**: Automated unit tests with synthetic test suite (AC-AI-001 through 012).
+- **Current implementation note (December 2026)**: The runtime and its tests still
+  accept empty feedback and inputs shorter than 10 graphemes and generate a draft from
+  the rating plus selected services. This pre-existing behavior is preserved pending an
+  explicit product/legal decision; it is intentionally not resolved by the business AI
+  profile work. See `docs/BUSINESS_AI_PROFILES.md` for the recorded discrepancy.
 
 ### Decision 3: Private Feedback as a Separate Product Capability
 - **Problem**: Business owners need to know about customer dissatisfaction or operational issues, but diverting low-star customers into private forms is illegal review gating under Google policies.
@@ -75,6 +82,15 @@
   - For the MVP single-instance deployment, Fastify’s in-memory rate limiter is used.
   - **Documented Limitation**: In-memory rate limiting is per-process; it does not synchronize across multiple nodes if horizontally scaled.
   - **Mitigation**: Store interface designed to plug in Redis or PostgreSQL when horizontal scaling is deployed.
+
+### Decision 6: Deterministic Restricted-Claim Enforcement
+- **Problem**: Prompt-level instructions to avoid configured claims are not enforceable by themselves; a model can still output “lifetime warranty”, “free gift”, or punctuation/case variants.
+- **Chosen Approach**:
+  - After generation, normalize the draft and match configured claim phrases as token sequences (case, punctuation, hyphenation, whitespace, and simple plural tolerant).
+  - Reject the draft and release the tenant quota slot/session lease; the request is retried or adjusted by the customer.
+  - Apply the restriction even when the customer's own feedback contains the same phrase. The customer may write the claim directly in their own review; AI-generated output must not reproduce it.
+  - Do not claim paraphrase/synonym enforcement. Detection is deterministic for configured phrases, while the prompt continues to request that claims not be implied or hinted at.
+- **Testing**: Mocked-provider integration tests for exact phrases, variants, punctuation, grounded-claim rejection, false-positive controls, quota non-consumption, and lease release.
 
 ---
 

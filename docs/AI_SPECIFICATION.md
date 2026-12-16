@@ -44,6 +44,20 @@ The AI must not:
 
 The browser must not supply trusted business identity, category labels, prompt instructions, or provider configuration. The backend resolves business context and canonical category labels.
 
+### Business-specific context (implemented)
+
+The shared engine receives tenant-level business context resolved from the verified QR
+campaign/session chain: `business_name`, `business_category`, `business_description`,
+`location_name`, `brand_voice` plus human-readable `brand_voice_guidance`,
+`preferred_language`, optional `custom_instructions`, and optional `restricted_claims`.
+These fields are stored on the tenant, never accepted from the public request body, and
+never returned by public endpoints. Custom instructions are untrusted stylistic data
+subordinate to every platform rule. See [`BUSINESS_AI_PROFILES.md`](BUSINESS_AI_PROFILES.md)
+for the field limits, prompt payload, isolation guarantees, and operator setup.
+
+Language resolution: an explicit valid request `language` wins; otherwise the tenant's
+`preferred_language` is used; malformed stored values fall back to `en`.
+
 ## 3. Input normalization
 
 Before calling the model, the backend should:
