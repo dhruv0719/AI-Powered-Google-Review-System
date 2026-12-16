@@ -8,6 +8,14 @@ export { AiAssistantConstants };
  */
 export const MAX_DRAFT_LENGTH = 600;
 
+/**
+ * Defensive character ceiling for provider prompt payloads.
+ * Sized to fit the platform safety instructions plus the maximum bounded tenant AI
+ * profile context (category, description, custom guidance, restricted claims, services).
+ * Token budgeting, completion limits, quotas, and rate limits are enforced separately.
+ */
+export const MAX_PROMPT_CHAR_LENGTH = 16_000;
+
 export interface ValidationSuccess {
   isValid: true;
   graphemeCount: number;
@@ -45,7 +53,8 @@ export interface OutputValidationFailure {
     | 'META_TEXT_DETECTED'
     | 'PROHIBITED_URL_DETECTED'
     | 'PROHIBITED_PLACEHOLDER_LEAK'
-    | 'INSTRUCTION_LEAKAGE_DETECTED';
+    | 'INSTRUCTION_LEAKAGE_DETECTED'
+    | 'RESTRICTED_CLAIM_DETECTED';
   message: string;
 }
 
@@ -100,5 +109,17 @@ export class AiMalformedResponseError extends Error {
   constructor(message: string, public readonly rawPayload?: unknown) {
     super(message);
     this.name = 'AiMalformedResponseError';
+  }
+}
+
+/**
+ * Thrown when a provider's defensive prompt ceiling is exceeded before any network call.
+ * The orchestrator normally prevents this earlier; retaining a distinct type lets the
+ * pre-provider path refund global budget instead of charging a provider attempt.
+ */
+export class AiPromptTooLargeError extends AiMalformedResponseError {
+  constructor(message = `Total prompt character length exceeds the maximum safety ceiling`) {
+    super(message);
+    this.name = 'AiPromptTooLargeError';
   }
 }
