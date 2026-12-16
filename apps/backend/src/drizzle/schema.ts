@@ -43,6 +43,12 @@ export const tenants = pgTable(
     displayName: varchar('display_name', { length: 150 }).notNull(),
     logoUrl: varchar('logo_url', { length: 512 }),
     brandColor: varchar('brand_color', { length: 7 }).default('#2563EB'),
+    businessCategory: varchar('business_category', { length: 80 }),
+    businessDescription: varchar('business_description', { length: 500 }),
+    brandVoice: varchar('brand_voice', { length: 30 }).notNull().default('friendly_professional'),
+    preferredLanguage: varchar('preferred_language', { length: 10 }).notNull().default('en'),
+    customAiInstructions: varchar('custom_ai_instructions', { length: 1000 }),
+    restrictedClaims: varchar('restricted_claims', { length: 1000 }),
     status: varchar('status', { length: 30 }).notNull().default('active'),
     ownerContactName: varchar('owner_contact_name', { length: 100 }),
     ownerContactEmail: varchar('owner_contact_email', { length: 255 }),
@@ -54,6 +60,14 @@ export const tenants = pgTable(
   (table) => [
     index('idx_tenants_slug').on(table.slug),
     check('check_tenant_status', sql`${table.status} IN ('active', 'suspended', 'canceled')`),
+    check(
+      'check_brand_voice',
+      sql`${table.brandVoice} IN ('friendly_professional', 'professional', 'friendly', 'premium', 'casual', 'warm_casual')`
+    ),
+    check(
+      'check_preferred_language',
+      sql`${table.preferredLanguage} ~ '^[a-z]{2,3}(-[a-z0-9]{2,8})?$'`
+    ),
   ]
 );
 
