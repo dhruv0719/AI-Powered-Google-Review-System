@@ -4,6 +4,8 @@ import {
   AiGenerationResult,
   AiMalformedResponseError,
   AiProviderUnavailableError,
+  AiPromptTooLargeError,
+  MAX_PROMPT_CHAR_LENGTH,
 } from '../types.js';
 import { parseProviderResponse } from './response_parser.js';
 
@@ -43,8 +45,10 @@ export class GroqAiProvider implements AiProvider {
 
     // 1.5. Bound prompt message length defensively to protect token consumption
     const totalChars = options.promptMessages.reduce((sum, msg) => sum + msg.content.length, 0);
-    if (totalChars > 8000) {
-      throw new AiMalformedResponseError('Total prompt character length exceeds maximum safety ceiling (8000)');
+    if (totalChars > MAX_PROMPT_CHAR_LENGTH) {
+      throw new AiPromptTooLargeError(
+        `Total prompt character length exceeds maximum safety ceiling (${MAX_PROMPT_CHAR_LENGTH})`
+      );
     }
 
     // 2. Build structured output JSON Schema payload for review draft

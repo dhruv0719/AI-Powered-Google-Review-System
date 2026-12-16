@@ -19,6 +19,7 @@ import { MockAiProvider } from './adapters/mock_provider.js';
 import { GroqAiProvider } from './adapters/groq_provider.js';
 import { computePayloadFingerprint } from './fingerprint.js';
 import { AiBudgetGuard } from './budget_guard.js';
+import { resolvePreferredLanguage } from './business_profile.js';
 import {
   canonicalizeLanguage,
   checkSessionAndReplay,
@@ -33,7 +34,7 @@ import {
   AiValidationError,
   OutputGuardrailError,
 } from './session_guard.js';
-import { AiProviderUnavailableError } from './types.js';
+import { AiProviderUnavailableError, AiPromptTooLargeError, MAX_PROMPT_CHAR_LENGTH } from './types.js';
 
 export interface AiOrchestratorOptions {
   provider?: AiProvider;
@@ -103,8 +104,16 @@ export class AiOrchestrator {
       throw new AiValidationError('Please select at least one service');
     }
 
-    // 3. Language canonicalization
-    const canonicalLanguage = canonicalizeLanguage(input.language);
+    const uniqueServiceIds = Array.from(new Set(input.serviceIds));
+    if (uniqueServiceIds.length > AiAssistantConstants.MAX_SELECTED_SERVICES) {
+      throw new AiValidationError(
+        `Please select no more than ${AiAssistantConstants.MAX_SELECTED_SERVICES} services`
+      );
+    }
+
+    // 3. Explicit request-language validation (omitted language falls back to the tenant's preference)
+    const requestedLanguage =
+      input.language !== undefined ? canonicalizeLanguage(input.language) : undefined;
 
     // 4. Compute deterministic payload fingerprint & pin UTC monthKey for atomic reservation/release
     const reservedMonthKey = getCurrentMonthKey(options?.now ?? new Date());
@@ -135,8 +144,11 @@ export class AiOrchestrator {
 
     const sessionContext = replayCheck.sessionContext!;
 
+    // Resolve the effective draft language: explicit customer request, else the business preference.
+    const canonicalLanguage =
+      requestedLanguage ?? resolvePreferredLanguage(sessionContext.preferredLanguage);
+
     // 5.1. Authoritative configured service validation
-    const uniqueServiceIds = Array.from(new Set(input.serviceIds));
     const dbServices = await db
       .select({
         id: services.id,
@@ -243,7 +255,38 @@ export class AiOrchestrator {
       sanitizedExperience = redactionResult.sanitizedText;
     }
 
-    // 8. Phase 1: Atomic Lease Reservation (30s via clock_timestamp) & Durable Monthly Slot Reservation
+    // 8. Build and validate the final prompt BEFORE reserving session/monthly quota or
+    // global provider budget. Oversized payloads must not consume any quota, lease, or
+    // in-memory token/request budget.
+    const ratingMeta = (typeof input.rating === 'number' && RATING_SENTIMENT_MAP[input.rating]) || {
+      label: 'Rating ' + input.rating,
+      sentiment: 'Neutral',
+    };
+
+    const promptMessages = PromptEngine.buildPromptMessages({
+      rating: input.rating,
+      ratingLabel: ratingMeta.label,
+      sentiment: ratingMeta.sentiment,
+      services: authoritativeServiceNames,
+      customerFeedback: sanitizedExperience.length > 0 ? sanitizedExperience : null,
+      businessName: sessionContext.tenantName,
+      businessCategory: sessionContext.businessCategory,
+      businessDescription: sessionContext.businessDescription,
+      locationName: sessionContext.locationName,
+      brandVoice: sessionContext.brandVoice,
+      customInstructions: sessionContext.customAiInstructions,
+      restrictedClaims: sessionContext.restrictedClaims,
+      language: canonicalLanguage,
+    });
+
+    const promptCharLength = PromptEngine.getPromptCharacterCount(promptMessages);
+    if (promptCharLength > MAX_PROMPT_CHAR_LENGTH) {
+      throw new AiValidationError(
+        `Selected services and feedback produce too much AI context (maximum ${MAX_PROMPT_CHAR_LENGTH} characters). Please select fewer services or shorten your feedback.`
+      );
+    }
+
+    // 9. Phase 1: Atomic Lease Reservation (30s via clock_timestamp) & Durable Monthly Slot Reservation
     const lockToken = crypto.randomUUID();
     const reservation = await reserveSessionLease(db, sessionId, lockToken);
     const expectedQuota = reservation.generationsRemaining;
@@ -260,7 +303,7 @@ export class AiOrchestrator {
       throw reserveErr;
     }
 
-    // 9. Provider Execution & Output Guardrails (Protected by lease + durable quota reservation)
+    // 10. Provider Execution & Output Guardrails (Protected by lease + durable quota reservation)
     let draftText: string;
     const provider = options?.provider ?? this.defaultProvider;
     const budgetGuard = options?.budgetGuard ?? this.budgetGuard;
@@ -268,24 +311,10 @@ export class AiOrchestrator {
       options?.timeoutMs ??
       (AiAssistantConstants.LOCK_LEASE_DURATION_SECONDS / 2) * 1000; // 15_000 ms
 
-    const ratingMeta = (typeof input.rating === 'number' && RATING_SENTIMENT_MAP[input.rating]) || {
-      label: 'Rating ' + input.rating,
-      sentiment: 'Neutral',
-    };
-
-    const promptMessages = PromptEngine.buildPromptMessages({
-      rating: input.rating,
-      ratingLabel: ratingMeta.label,
-      sentiment: ratingMeta.sentiment,
-      services: authoritativeServiceNames,
-      customerFeedback: sanitizedExperience.length > 0 ? sanitizedExperience : null,
-      businessName: sessionContext.tenantName,
-      language: canonicalLanguage,
-    });
-
     // Dynamic token estimation based on input size + 500 completion token ceiling
     const estimatedTokens = budgetGuard.estimateTokens(promptMessages, 500);
     const budgetCheck = budgetGuard.acquireBudget(estimatedTokens);
+    const budgetReservationId = budgetCheck.reservationId;
 
     if (!budgetCheck.allowed) {
       // Free monthly reservation and session lease immediately so neither quota is consumed
@@ -298,6 +327,7 @@ export class AiOrchestrator {
     }
 
     let actualTokens: number | undefined;
+    let budgetRefunded = false;
 
     try {
       const controller = new AbortController();
@@ -337,11 +367,12 @@ export class AiOrchestrator {
         };
       }
 
-      // 10. Output Guardrail Validation (grounded strictly against accepted experience and rating)
+      // 11. Output Guardrail Validation (grounded strictly against accepted experience and rating)
       const guardrailResult = OutputValidationPipeline.validate(
         aiResult.draft,
         sanitizedExperience,
-        input.rating
+        input.rating,
+        sessionContext.restrictedClaims
       );
 
       if (!guardrailResult.isValid) {
@@ -362,13 +393,29 @@ export class AiOrchestrator {
       // Release reserved monthly quota slot & session lease upon failure, timeout, or guardrail rejection
       await releaseTenantMonthlySlot(db, sessionContext.tenantId, quotaReservationId).catch(() => {});
       await releaseSessionLease(db, sessionId, lockToken).catch(() => {});
+
+      if (err instanceof AiPromptTooLargeError) {
+        // The provider rejected the payload before making a network call. Refund the
+        // exact global reservation; tenant quota and the session lease were already released.
+        if (budgetReservationId !== undefined) {
+          budgetGuard.refundReservation(budgetReservationId);
+        }
+        budgetRefunded = true;
+        throw new AiValidationError(
+          `Selected services and feedback produce too much AI context (maximum ${MAX_PROMPT_CHAR_LENGTH} characters). Please select fewer services or shorten your feedback.`
+        );
+      }
+
       throw err;
     } finally {
-      // Safely release concurrency slot and reconcile actual token usage
-      budgetGuard.releaseBudget(estimatedTokens, actualTokens);
+      // Safely release concurrency slot and reconcile actual token usage. A pre-provider
+      // rejection has already been fully refunded above.
+      if (!budgetRefunded) {
+        budgetGuard.releaseBudget(estimatedTokens, actualTokens, budgetReservationId);
+      }
     }
 
-    // 10. Phase 2: Atomic Settlement Transaction (Hierarchy T -> L -> C -> S -> Quota Consume)
+    // 11. Phase 2: Atomic Settlement Transaction (Hierarchy T -> L -> C -> S -> Quota Consume)
     try {
       const settlement = await settleDraftGeneration(db, {
         sessionId,

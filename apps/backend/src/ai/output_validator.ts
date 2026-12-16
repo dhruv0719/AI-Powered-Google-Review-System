@@ -1,5 +1,6 @@
 import { AiAssistantConstants, MAX_DRAFT_LENGTH, OutputValidationResult } from './types.js';
 import { normalizeIndicNumerals } from './pii_redactor.js';
+import { containsRestrictedClaim } from './restricted_claims.js';
 
 interface NumericEntity {
   val: string;
@@ -131,7 +132,8 @@ export class OutputValidationPipeline {
   public static validate(
     candidateDraft: string,
     sanitizedSourceText: string,
-    rating?: number
+    rating?: number,
+    restrictedClaims?: string | null
   ): OutputValidationResult {
     const draft = candidateDraft.trim();
 
@@ -191,7 +193,16 @@ export class OutputValidationPipeline {
       };
     }
 
-    // 6. Numeric and Unit Grounding
+    // 6. Deterministic restricted-claim enforcement
+    if (containsRestrictedClaim(draft, restrictedClaims)) {
+      return {
+        isValid: false,
+        reasonCode: 'RESTRICTED_CLAIM_DETECTED',
+        message: 'Draft contains a claim restricted by the business',
+      };
+    }
+
+    // 7. Numeric and Unit Grounding
     const sourceEntities = this.extractNumericEntities(sanitizedSourceText);
     const draftEntities = this.extractNumericEntities(draft);
 

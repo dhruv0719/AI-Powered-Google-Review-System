@@ -36,6 +36,12 @@ export interface AiBudgetOptions {
 interface TokenRecord {
   timestamp: number;
   tokens: number;
+  reservationId: number;
+}
+
+interface RequestRecord {
+  timestamp: number;
+  reservationId: number;
 }
 
 export class AiBudgetGuard {
@@ -46,8 +52,9 @@ export class AiBudgetGuard {
   private readonly maxConcurrent: number;
 
   private activeRequests = 0;
-  private requestTimestamps: number[] = [];
+  private requestTimestamps: RequestRecord[] = [];
   private tokenRecords: TokenRecord[] = [];
+  private nextReservationId = 0;
 
   // Daily tracking keyed by UTC date string 'YYYY-MM-DD'
   private currentDayKey = '';
@@ -74,7 +81,7 @@ export class AiBudgetGuard {
 
   private pruneMinuteWindows(now = Date.now()): void {
     const cutoff = now - 60000;
-    while (this.requestTimestamps.length > 0 && this.requestTimestamps[0]! <= cutoff) {
+    while (this.requestTimestamps.length > 0 && this.requestTimestamps[0]!.timestamp <= cutoff) {
       this.requestTimestamps.shift();
     }
     while (this.tokenRecords.length > 0 && this.tokenRecords[0]!.timestamp <= cutoff) {
@@ -101,7 +108,7 @@ export class AiBudgetGuard {
   public acquireBudget(
     estimatedTokens: number,
     now = Date.now()
-  ): { allowed: boolean; retryAfterSeconds?: number; reason?: string } {
+  ): { allowed: boolean; retryAfterSeconds?: number; reason?: string; reservationId?: number } {
     this.rolloverDayIfNeeded(now);
     this.pruneMinuteWindows(now);
 
@@ -117,7 +124,7 @@ export class AiBudgetGuard {
     // 2. Check minute request limit (RPM)
     if (this.requestTimestamps.length >= this.maxRpm) {
       const oldest = this.requestTimestamps[0]!;
-      const retryAfter = Math.max(1, Math.ceil((oldest + 60000 - now) / 1000));
+      const retryAfter = Math.max(1, Math.ceil((oldest.timestamp + 60000 - now) / 1000));
       return {
         allowed: false,
         retryAfterSeconds: retryAfter,
@@ -161,33 +168,74 @@ export class AiBudgetGuard {
       };
     }
 
-    // Reservation succeeded: record reservation
+    // Reservation succeeded: record a uniquely identifiable reservation
+    const reservationId = ++this.nextReservationId;
     this.activeRequests++;
-    this.requestTimestamps.push(now);
-    this.tokenRecords.push({ timestamp: now, tokens: estimatedTokens });
+    this.requestTimestamps.push({ timestamp: now, reservationId });
+    this.tokenRecords.push({ timestamp: now, tokens: estimatedTokens, reservationId });
     this.dailyRequestCount++;
     this.dailyTokenCount += estimatedTokens;
 
-    return { allowed: true };
+    return { allowed: true, reservationId };
   }
 
   /**
    * Releases one active concurrency slot and optionally reconciles estimated
-   * tokens with actual tokens reported by the provider.
+   * tokens with actual tokens reported by the provider. When `reservationId` is
+   * provided, only that reservation's token record is adjusted, so concurrent
+   * requests cannot reconcile each other's usage.
    */
-  public releaseBudget(estimatedTokens: number, actualTokens?: number): void {
+  public releaseBudget(
+    estimatedTokens: number,
+    actualTokens?: number,
+    reservationId?: number
+  ): void {
     if (this.activeRequests > 0) {
       this.activeRequests--;
     }
 
     if (actualTokens !== undefined && actualTokens >= 0) {
       const tokenDiff = actualTokens - estimatedTokens;
-      // Adjust last recorded token entry if within current window
-      if (this.tokenRecords.length > 0) {
-        const last = this.tokenRecords[this.tokenRecords.length - 1]!;
-        last.tokens = Math.max(0, last.tokens + tokenDiff);
+      const record =
+        reservationId !== undefined
+          ? this.tokenRecords.find((entry) => entry.reservationId === reservationId)
+          : this.tokenRecords[this.tokenRecords.length - 1];
+
+      if (record) {
+        record.tokens = Math.max(0, record.tokens + tokenDiff);
       }
       this.dailyTokenCount = Math.max(0, this.dailyTokenCount + tokenDiff);
+    }
+  }
+
+  /**
+   * Fully refunds the identified reservation when no provider call was attempted.
+   *
+   * Unlike `releaseBudget`, this removes the exact request timestamp, token record,
+   * and daily counters for the reservation. It is safe under concurrent requests:
+   * the reservation ID prevents refunding another request's budget.
+   */
+  public refundReservation(reservationId: number): void {
+    if (this.activeRequests > 0) {
+      this.activeRequests--;
+    }
+
+    const requestIndex = this.requestTimestamps.findIndex(
+      (entry) => entry.reservationId === reservationId
+    );
+    if (requestIndex >= 0) {
+      this.requestTimestamps.splice(requestIndex, 1);
+      this.dailyRequestCount = Math.max(0, this.dailyRequestCount - 1);
+    }
+
+    const tokenIndex = this.tokenRecords.findIndex(
+      (entry) => entry.reservationId === reservationId
+    );
+    if (tokenIndex >= 0) {
+      const [record] = this.tokenRecords.splice(tokenIndex, 1);
+      if (record) {
+        this.dailyTokenCount = Math.max(0, this.dailyTokenCount - record.tokens);
+      }
     }
   }
 

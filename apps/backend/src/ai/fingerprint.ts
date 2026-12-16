@@ -15,7 +15,7 @@ export interface FingerprintPayloadInput {
  * with structural ambiguity eliminated by canonical serialization.
  *
  * Keys in canonical structure:
- * - canonicalLanguage: lowercase canonical language code (defaults to 'en' if undefined)
+ * - canonicalLanguage: lowercase canonical language code, or null when the request omitted it
  * - feedback: NFC normalized and trimmed customer feedback text
  * - rating: integer 1-5 or null
  * - serviceIds: deduplicated, lowercase, lexicographically sorted UUID strings
@@ -35,8 +35,11 @@ export function computePayloadFingerprint(input: FingerprintPayloadInput): strin
     new Set((input.serviceIds ?? []).map((id) => id.trim().toLowerCase()))
   ).sort();
 
-  // 4. Canonicalize language: strict validation; undefined defaults to 'en'
-  const canonicalLanguage = canonicalizeLanguage(input.language);
+  // 4. Canonicalize language: preserve the distinction between an omitted language
+  // (tenant preference applies) and an explicitly requested language. Using 'en' as the
+  // omitted default here would make omitted and explicit-English requests collide.
+  const canonicalLanguage =
+    input.language === undefined ? null : canonicalizeLanguage(input.language);
 
   // 5. Canonical structured serialization (lexicographically ordered keys)
   const canonicalPayload = {

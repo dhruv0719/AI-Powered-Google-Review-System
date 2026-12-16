@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { sql, eq } from 'drizzle-orm';
-import { AiAssistantConstants, ErrorCodes } from '@review-system/shared';
+import { AiAssistantConstants, ErrorCodes, LANGUAGE_TAG_REGEX } from '@review-system/shared';
 import {
   ephemeralSessions,
   ephemeralSessionDrafts,
@@ -179,7 +179,7 @@ export class OutputGuardrailError extends Error {
 /**
  * Validates and canonicalizes the requested language code.
  * Omitted or undefined defaults to 'en'.
- * Null, non-string, empty, whitespace-only, or invalid length (<2 or >10) strings are rejected.
+ * Null, non-string, empty, whitespace-only, invalid length, or malformed tags are rejected.
  */
 export function canonicalizeLanguage(language: unknown): string {
   if (language === undefined) {
@@ -192,6 +192,11 @@ export function canonicalizeLanguage(language: unknown): string {
   if (trimmed.length < 2 || trimmed.length > 10) {
     throw new AiValidationError('Language code must be between 2 and 10 characters');
   }
+  if (!LANGUAGE_TAG_REGEX.test(trimmed)) {
+    throw new AiValidationError(
+      'Language code must be a valid code such as en, hi, gu, en-US, or hi-Latn'
+    );
+  }
   return trimmed;
 }
 
@@ -203,6 +208,12 @@ export interface SessionContext {
   locationName: string;
   campaignId: string;
   generationsRemaining: number;
+  businessCategory: string | null;
+  businessDescription: string | null;
+  brandVoice: string;
+  preferredLanguage: string;
+  customAiInstructions: string | null;
+  restrictedClaims: string | null;
 }
 
 export interface ReplayCheckResult {
@@ -243,14 +254,23 @@ export async function checkSessionAndReplay(
       s.generations_remaining,
       t.display_name AS tenant_name,
       t.status AS tenant_status,
+      t.business_category,
+      t.business_description,
+      t.brand_voice,
+      t.preferred_language,
+      t.custom_ai_instructions,
+      t.restricted_claims,
       l.name AS location_name,
       l.is_active AS location_is_active,
       l.google_review_url,
       c.status AS campaign_status
     FROM ephemeral_sessions s
     JOIN tenants t ON t.id = s.tenant_id
-    JOIN locations l ON l.id = s.location_id
-    JOIN qr_campaigns c ON c.id = s.campaign_id
+    JOIN locations l ON l.id = s.location_id AND l.tenant_id = s.tenant_id
+    JOIN qr_campaigns c
+      ON c.id = s.campaign_id
+      AND c.tenant_id = s.tenant_id
+      AND c.location_id = s.location_id
     LEFT JOIN ephemeral_session_drafts d 
       ON d.session_id = s.id AND d.client_draft_id = ${clientDraftId}
     WHERE s.id = ${sessionId}
@@ -348,6 +368,14 @@ export async function checkSessionAndReplay(
       locationName: String(row.location_name || ''),
       campaignId: row.campaign_id,
       generationsRemaining: currentQuota,
+      businessCategory: row.business_category ? String(row.business_category) : null,
+      businessDescription: row.business_description ? String(row.business_description) : null,
+      brandVoice: String(row.brand_voice || 'friendly_professional'),
+      preferredLanguage: String(row.preferred_language || 'en'),
+      customAiInstructions: row.custom_ai_instructions
+        ? String(row.custom_ai_instructions)
+        : null,
+      restrictedClaims: row.restricted_claims ? String(row.restricted_claims) : null,
     },
   };
 }
