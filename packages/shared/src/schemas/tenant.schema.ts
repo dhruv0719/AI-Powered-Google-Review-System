@@ -2,9 +2,68 @@ import { z } from 'zod';
 import { CreateLocationSchema } from './location.schema.js';
 import { CreateServiceSchema } from './service.schema.js';
 import { CreateCampaignSchema } from './campaign.schema.js';
+import { LanguageTagSchema } from './language.schema.js';
+import {
+  BrandVoices,
+  BusinessAiProfileLimits,
+} from '../constants/index.js';
 
 export const TenantPlanEnum = z.enum(['pilot_free', 'managed_basic', 'managed_pro', 'custom']);
 export const SubscriptionStatusEnum = z.enum(['trialing', 'active', 'past_due', 'suspended']);
+
+/**
+ * Business-facing brand voice key. Values must stay in sync with BrandVoices.
+ */
+export const BrandVoiceEnum = z.enum([
+  BrandVoices.FRIENDLY_PROFESSIONAL,
+  BrandVoices.PROFESSIONAL,
+  BrandVoices.FRIENDLY,
+  BrandVoices.PREMIUM,
+  BrandVoices.CASUAL,
+  BrandVoices.WARM_CASUAL,
+]);
+
+/**
+ * Canonical preferred-language code (e.g. en, hi, gu, hi-latn).
+ * Lowercased to keep prompt context deterministic.
+ */
+export const PreferredLanguageSchema = LanguageTagSchema;
+
+const BusinessCategorySchema = z
+  .string()
+  .trim()
+  .max(BusinessAiProfileLimits.CATEGORY, {
+    message: 'Business category cannot exceed 80 characters',
+  })
+  .optional()
+  .nullable();
+
+const BusinessDescriptionSchema = z
+  .string()
+  .trim()
+  .max(BusinessAiProfileLimits.DESCRIPTION, {
+    message: 'Business description cannot exceed 500 characters',
+  })
+  .optional()
+  .nullable();
+
+const CustomAiInstructionsSchema = z
+  .string()
+  .trim()
+  .max(BusinessAiProfileLimits.CUSTOM_INSTRUCTIONS, {
+    message: 'Custom AI instructions cannot exceed 1000 characters',
+  })
+  .optional()
+  .nullable();
+
+const RestrictedClaimsSchema = z
+  .string()
+  .trim()
+  .max(BusinessAiProfileLimits.RESTRICTED_CLAIMS, {
+    message: 'Restricted claims cannot exceed 1000 characters',
+  })
+  .optional()
+  .nullable();
 
 export const CreateTenantSchema = z
   .object({
@@ -32,6 +91,12 @@ export const CreateTenantSchema = z
     operatorNotes: z.string().trim().max(2000).optional().nullable(),
     plan: TenantPlanEnum.optional(),
     aiMonthlyQuota: z.number().int().min(0).max(100_000).optional(),
+    businessCategory: BusinessCategorySchema,
+    businessDescription: BusinessDescriptionSchema,
+    brandVoice: BrandVoiceEnum.optional(),
+    preferredLanguage: PreferredLanguageSchema.optional(),
+    customAiInstructions: CustomAiInstructionsSchema,
+    restrictedClaims: RestrictedClaimsSchema,
   })
   .strict();
 
@@ -57,6 +122,12 @@ export const UpdateTenantSchema = z
     ownerContactEmail: z.string().trim().email().max(255).optional().nullable(),
     ownerContactPhone: z.string().trim().max(30).optional().nullable(),
     operatorNotes: z.string().trim().max(2000).optional().nullable(),
+    businessCategory: BusinessCategorySchema,
+    businessDescription: BusinessDescriptionSchema,
+    brandVoice: BrandVoiceEnum.optional(),
+    preferredLanguage: PreferredLanguageSchema.optional(),
+    customAiInstructions: CustomAiInstructionsSchema,
+    restrictedClaims: RestrictedClaimsSchema,
   })
   .strict()
   .refine(
@@ -66,7 +137,13 @@ export const UpdateTenantSchema = z
       data.ownerContactName !== undefined ||
       data.ownerContactEmail !== undefined ||
       data.ownerContactPhone !== undefined ||
-      data.operatorNotes !== undefined,
+      data.operatorNotes !== undefined ||
+      data.businessCategory !== undefined ||
+      data.businessDescription !== undefined ||
+      data.brandVoice !== undefined ||
+      data.preferredLanguage !== undefined ||
+      data.customAiInstructions !== undefined ||
+      data.restrictedClaims !== undefined,
     { message: 'At least one field must be provided for tenant update' }
   );
 

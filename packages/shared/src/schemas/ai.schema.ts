@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { AiAssistantConstants } from '../constants/index.js';
+import { LanguageTagSchema } from './language.schema.js';
 
 export const DraftGenerationRequestSchema = z.object({
   clientDraftId: z
@@ -17,13 +19,11 @@ export const DraftGenerationRequestSchema = z.object({
     .max(5, { message: 'Rating must be between 1 and 5' }),
   serviceIds: z
     .array(z.string().uuid({ message: 'Invalid service ID' }))
-    .min(1, { message: 'At least one service must be selected' }),
-  language: z
-    .string()
-    .trim()
-    .min(2, { message: 'Language code must be at least 2 characters' })
-    .max(10, { message: 'Language code cannot exceed 10 characters' })
-    .optional(),
+    .min(1, { message: 'At least one service must be selected' })
+    .max(AiAssistantConstants.MAX_SELECTED_SERVICES, {
+      message: `Select no more than ${AiAssistantConstants.MAX_SELECTED_SERVICES} services`,
+    }),
+  language: LanguageTagSchema.optional(),
 });
 
 export type DraftGenerationRequestInput = z.infer<typeof DraftGenerationRequestSchema>;

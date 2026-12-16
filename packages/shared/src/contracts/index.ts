@@ -4,6 +4,7 @@ import type {
   SubscriptionStatus,
   CampaignStatus,
   FeedbackStatus,
+  BrandVoice,
 } from '../constants/index.js';
 
 export interface UserDTO {
@@ -85,6 +86,12 @@ export interface AdminTenantDTO {
   displayName: string;
   status: TenantStatus;
   brandColor: string | null;
+  businessCategory: string | null;
+  businessDescription: string | null;
+  brandVoice: BrandVoice;
+  preferredLanguage: string;
+  customAiInstructions: string | null;
+  restrictedClaims: string | null;
   ownerContactName: string | null;
   ownerContactEmail: string | null;
   ownerContactPhone: string | null;

@@ -101,9 +101,78 @@ export const AiAssistantConstants = {
   MIN_FEEDBACK_LENGTH: 10,
   MAX_FEEDBACK_LENGTH: 500,
   MIN_DRAFT_LENGTH: 10,
+  MAX_SELECTED_SERVICES: 20,
   DEFAULT_LANGUAGE: 'en',
   DEFAULT_TEMPERATURE: 0.8,
 } as const;
+
+/**
+ * Supported business brand voices for AI review drafting.
+ * Stored as a stable key on the tenant; operators see the human-readable label.
+ */
+export const BrandVoices = {
+  FRIENDLY_PROFESSIONAL: 'friendly_professional',
+  PROFESSIONAL: 'professional',
+  FRIENDLY: 'friendly',
+  PREMIUM: 'premium',
+  CASUAL: 'casual',
+  WARM_CASUAL: 'warm_casual',
+} as const;
+
+export type BrandVoice = (typeof BrandVoices)[keyof typeof BrandVoices];
+
+export const DEFAULT_BRAND_VOICE: BrandVoice = BrandVoices.FRIENDLY_PROFESSIONAL;
+export const DEFAULT_PREFERRED_LANGUAGE = AiAssistantConstants.DEFAULT_LANGUAGE;
+
+export const BrandVoiceGuidance: Record<BrandVoice, { label: string; guidance: string }> = {
+  [BrandVoices.FRIENDLY_PROFESSIONAL]: {
+    label: 'Friendly and professional',
+    guidance:
+      'Write with a warm but professional tone: courteous, clear, and natural, without slang or exaggerated enthusiasm.',
+  },
+  [BrandVoices.PROFESSIONAL]: {
+    label: 'Professional and polished',
+    guidance:
+      'Write with a polished, restrained, professional tone; avoid slang, exclamation marks, and casual filler.',
+  },
+  [BrandVoices.FRIENDLY]: {
+    label: 'Friendly and natural',
+    guidance:
+      'Write like a friendly everyday customer: warm, relaxed, conversational, and completely unstilted.',
+  },
+  [BrandVoices.PREMIUM]: {
+    label: 'Premium and refined',
+    guidance:
+      'Write with a refined, premium tone that is understated, confident, and specific rather than flashy.',
+  },
+  [BrandVoices.CASUAL]: {
+    label: 'Casual and conversational',
+    guidance:
+      'Write in a relaxed, casual, conversational voice, as if telling a friend about the visit.',
+  },
+  [BrandVoices.WARM_CASUAL]: {
+    label: 'Warm and casual',
+    guidance:
+      'Write with a warm, casual, welcoming tone that feels personal, friendly, and unstilted.',
+  },
+};
+
+/** Server-enforced maximum lengths for tenant AI profile fields. */
+export const BusinessAiProfileLimits = {
+  CATEGORY: 80,
+  DESCRIPTION: 500,
+  CUSTOM_INSTRUCTIONS: 1000,
+  RESTRICTED_CLAIMS: 1000,
+  BRAND_VOICE: 30,
+  PREFERRED_LANGUAGE: 10,
+} as const;
+
+/**
+ * Conservative BCP-47-style language tag: a 2-3 letter primary language subtag plus at most
+ * one 2-8 character alphanumeric subtag (script or region). The single-subtag limit matches
+ * the existing `tenants.preferred_language VARCHAR(10)` contract and avoids a migration.
+ */
+export const LANGUAGE_TAG_REGEX = /^[a-z]{2,3}(-[a-z0-9]{2,8})?$/i;
 
 export const RATING_SENTIMENT_MAP: Record<number, { label: string; sentiment: string }> = {
   1: { label: 'Very bad', sentiment: 'Strongly negative' },
