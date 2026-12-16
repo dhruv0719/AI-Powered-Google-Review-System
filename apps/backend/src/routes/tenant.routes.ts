@@ -15,9 +15,13 @@ import {
   AdminTenantDetailDTO,
   AdminTenantListQuerySchema,
   AdminUsageQuerySchema,
+  BrandVoice,
+  BusinessAiProfileLimits,
   CampaignDTO,
   CampaignStatus,
   CreateTenantSchema,
+  DEFAULT_BRAND_VOICE,
+  DEFAULT_PREFERRED_LANGUAGE,
   ErrorCodes,
   LocationDTO,
   OnboardTenantSchema,
@@ -36,6 +40,7 @@ import { reactivateTenant, suspendTenant } from '../utils/tenant_lifecycle.js';
 import { recordAdminAuditLog } from '../utils/audit.js';
 import { getEnv } from '../config/env.js';
 import { getCurrentMonthKey } from '../ai/session_guard.js';
+import { sanitizeAiProfileText } from '../ai/business_profile.js';
 import { generateCampaignCode, getPublicCampaignUrl } from '../utils/qr.js';
 
 function generateSlug(name: string): string {
@@ -57,6 +62,12 @@ function toAdminTenantDTO(
     displayName: tenant.displayName,
     status: tenant.status as TenantStatus,
     brandColor: tenant.brandColor,
+    businessCategory: tenant.businessCategory,
+    businessDescription: tenant.businessDescription,
+    brandVoice: tenant.brandVoice as BrandVoice,
+    preferredLanguage: tenant.preferredLanguage,
+    customAiInstructions: tenant.customAiInstructions,
+    restrictedClaims: tenant.restrictedClaims,
     ownerContactName: tenant.ownerContactName,
     ownerContactEmail: tenant.ownerContactEmail,
     ownerContactPhone: tenant.ownerContactPhone,
@@ -294,6 +305,24 @@ export const tenantRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
           displayName: data.displayName,
           slug,
           brandColor: data.brandColor || '#2563EB',
+          businessCategory: sanitizeAiProfileText(
+            data.businessCategory,
+            BusinessAiProfileLimits.CATEGORY
+          ),
+          businessDescription: sanitizeAiProfileText(
+            data.businessDescription,
+            BusinessAiProfileLimits.DESCRIPTION
+          ),
+          brandVoice: data.brandVoice ?? DEFAULT_BRAND_VOICE,
+          preferredLanguage: data.preferredLanguage ?? DEFAULT_PREFERRED_LANGUAGE,
+          customAiInstructions: sanitizeAiProfileText(
+            data.customAiInstructions,
+            BusinessAiProfileLimits.CUSTOM_INSTRUCTIONS
+          ),
+          restrictedClaims: sanitizeAiProfileText(
+            data.restrictedClaims,
+            BusinessAiProfileLimits.RESTRICTED_CLAIMS
+          ),
           ownerContactName: data.ownerContactName ?? null,
           ownerContactEmail: data.ownerContactEmail ?? null,
           ownerContactPhone: data.ownerContactPhone ?? null,
@@ -384,6 +413,24 @@ export const tenantRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
           displayName: business.displayName,
           slug,
           brandColor: business.brandColor || '#2563EB',
+          businessCategory: sanitizeAiProfileText(
+            business.businessCategory,
+            BusinessAiProfileLimits.CATEGORY
+          ),
+          businessDescription: sanitizeAiProfileText(
+            business.businessDescription,
+            BusinessAiProfileLimits.DESCRIPTION
+          ),
+          brandVoice: business.brandVoice ?? DEFAULT_BRAND_VOICE,
+          preferredLanguage: business.preferredLanguage ?? DEFAULT_PREFERRED_LANGUAGE,
+          customAiInstructions: sanitizeAiProfileText(
+            business.customAiInstructions,
+            BusinessAiProfileLimits.CUSTOM_INSTRUCTIONS
+          ),
+          restrictedClaims: sanitizeAiProfileText(
+            business.restrictedClaims,
+            BusinessAiProfileLimits.RESTRICTED_CLAIMS
+          ),
           ownerContactName: business.ownerContactName ?? null,
           ownerContactEmail: business.ownerContactEmail ?? null,
           ownerContactPhone: business.ownerContactPhone ?? null,
@@ -625,6 +672,42 @@ export const tenantRoutes: FastifyPluginAsync = async (fastify: FastifyInstance)
       if (data.brandColor !== undefined) {
         updateFields.brandColor = data.brandColor;
         changedKeys.push('brandColor');
+      }
+      if (data.businessCategory !== undefined) {
+        updateFields.businessCategory = sanitizeAiProfileText(
+          data.businessCategory,
+          BusinessAiProfileLimits.CATEGORY
+        );
+        changedKeys.push('businessCategory');
+      }
+      if (data.businessDescription !== undefined) {
+        updateFields.businessDescription = sanitizeAiProfileText(
+          data.businessDescription,
+          BusinessAiProfileLimits.DESCRIPTION
+        );
+        changedKeys.push('businessDescription');
+      }
+      if (data.brandVoice !== undefined) {
+        updateFields.brandVoice = data.brandVoice;
+        changedKeys.push('brandVoice');
+      }
+      if (data.preferredLanguage !== undefined) {
+        updateFields.preferredLanguage = data.preferredLanguage;
+        changedKeys.push('preferredLanguage');
+      }
+      if (data.customAiInstructions !== undefined) {
+        updateFields.customAiInstructions = sanitizeAiProfileText(
+          data.customAiInstructions,
+          BusinessAiProfileLimits.CUSTOM_INSTRUCTIONS
+        );
+        changedKeys.push('customAiInstructions');
+      }
+      if (data.restrictedClaims !== undefined) {
+        updateFields.restrictedClaims = sanitizeAiProfileText(
+          data.restrictedClaims,
+          BusinessAiProfileLimits.RESTRICTED_CLAIMS
+        );
+        changedKeys.push('restrictedClaims');
       }
       if (data.ownerContactName !== undefined) {
         updateFields.ownerContactName = data.ownerContactName;

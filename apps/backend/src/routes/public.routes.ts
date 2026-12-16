@@ -877,10 +877,14 @@ export const publicRoutes: FastifyPluginAsync<PublicRoutesOptions> = async (
 
     if (err instanceof OutputGuardrailError) {
       request.log.warn({ reasonCode: err.reasonCode }, 'Output guardrail rejected AI draft');
+      const message =
+        err.reasonCode === 'RESTRICTED_CLAIM_DETECTED'
+          ? 'This draft includes a claim the business has restricted. Please adjust your feedback or write your review directly.'
+          : 'The generated draft did not meet quality or safety standards. Please try adjusting your feedback.';
       return reply.status(502).send({
         error: {
           code: ErrorCodes.OUTPUT_GUARDRAIL_FAILED,
-          message: 'The generated draft did not meet quality or safety standards. Please try adjusting your feedback.',
+          message,
         },
       });
     }
