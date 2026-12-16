@@ -1,5 +1,10 @@
 import { useState } from 'react';
-import { AdminTenantDTO, isValidGoogleReviewUrl } from '@review-system/shared';
+import {
+  AdminTenantDTO,
+  BrandVoiceGuidance,
+  BusinessAiProfileLimits,
+  isValidGoogleReviewUrl,
+} from '@review-system/shared';
 import { api } from '../api.js';
 
 interface OperatorOnboardingModalProps {
@@ -31,6 +36,14 @@ export function OperatorOnboardingModal({
   const [operatorNotes, setOperatorNotes] = useState('');
   const [plan, setPlan] = useState<PlanOption>('pilot_free');
   const [aiMonthlyQuota, setAiMonthlyQuota] = useState('200');
+
+  // Business-specific AI profile (tenant-scoped; never exposed on public endpoints)
+  const [businessCategory, setBusinessCategory] = useState('');
+  const [businessDescription, setBusinessDescription] = useState('');
+  const [brandVoice, setBrandVoice] = useState<keyof typeof BrandVoiceGuidance>('friendly_professional');
+  const [preferredLanguage, setPreferredLanguage] = useState('en');
+  const [customAiInstructions, setCustomAiInstructions] = useState('');
+  const [restrictedClaims, setRestrictedClaims] = useState('');
 
   // Primary location fields
   const [locationName, setLocationName] = useState('');
@@ -108,6 +121,12 @@ export function OperatorOnboardingModal({
           operatorNotes: operatorNotes.trim() || null,
           plan,
           aiMonthlyQuota: parsedQuota,
+          businessCategory: businessCategory.trim() || null,
+          businessDescription: businessDescription.trim() || null,
+          brandVoice,
+          preferredLanguage: preferredLanguage.trim().toLowerCase(),
+          customAiInstructions: customAiInstructions.trim() || null,
+          restrictedClaims: restrictedClaims.trim() || null,
         },
         primaryLocation: {
           name: locationName.trim(),
@@ -309,6 +328,107 @@ export function OperatorOnboardingModal({
                 placeholder="Internal notes"
                 style={{ width: '100%', padding: '7px 8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
               />
+            </div>
+
+            {/* Tenant-scoped AI review profile */}
+            <div style={{ marginTop: '16px', paddingTop: '12px', borderTop: '1px solid #e5e7eb' }}>
+              <div style={{ fontSize: '13px', fontWeight: 600, color: '#0f172a', marginBottom: '2px' }}>
+                AI Review Profile
+              </div>
+              <p style={{ margin: '0 0 10px 0', fontSize: '11px', color: '#6b7280' }}>
+                Injected into the shared Groq engine as business context. Custom guidance is treated as untrusted data and can never override platform safety rules.
+              </p>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '10px' }}>
+                <div>
+                  <label htmlFor="wiz-ai-category" style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>
+                    Business Category
+                  </label>
+                  <input
+                    id="wiz-ai-category"
+                    type="text"
+                    maxLength={BusinessAiProfileLimits.CATEGORY}
+                    placeholder="e.g. Car accessories shop"
+                    value={businessCategory}
+                    onChange={(e) => setBusinessCategory(e.target.value)}
+                    style={{ width: '100%', padding: '7px 8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="wiz-ai-brand-voice" style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>
+                    Brand Voice
+                  </label>
+                  <select
+                    id="wiz-ai-brand-voice"
+                    value={brandVoice}
+                    onChange={(e) => setBrandVoice(e.target.value as keyof typeof BrandVoiceGuidance)}
+                    style={{ width: '100%', padding: '7px 8px', border: '1px solid #d1d5db', borderRadius: '4px', backgroundColor: '#fff', boxSizing: 'border-box' }}
+                  >
+                    {(Object.keys(BrandVoiceGuidance) as Array<keyof typeof BrandVoiceGuidance>).map((key) => (
+                      <option key={key} value={key}>
+                        {BrandVoiceGuidance[key].label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="wiz-ai-language" style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>
+                    Preferred Review Language
+                  </label>
+                  <input
+                    id="wiz-ai-language"
+                    type="text"
+                    maxLength={BusinessAiProfileLimits.PREFERRED_LANGUAGE}
+                    placeholder="en, hi, gu"
+                    value={preferredLanguage}
+                    onChange={(e) => setPreferredLanguage(e.target.value)}
+                    style={{ width: '100%', padding: '7px 8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                  />
+                </div>
+              </div>
+              <div style={{ marginTop: '10px' }}>
+                <label htmlFor="wiz-ai-description" style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>
+                  Business Description
+                </label>
+                <textarea
+                  id="wiz-ai-description"
+                  rows={2}
+                  maxLength={BusinessAiProfileLimits.DESCRIPTION}
+                  placeholder="What the business does and what it is known for..."
+                  value={businessDescription}
+                  onChange={(e) => setBusinessDescription(e.target.value)}
+                  style={{ width: '100%', padding: '7px 8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px', marginTop: '10px' }}>
+                <div>
+                  <label htmlFor="wiz-ai-instructions" style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>
+                    Custom AI Guidance (Optional)
+                  </label>
+                  <textarea
+                    id="wiz-ai-instructions"
+                    rows={2}
+                    maxLength={BusinessAiProfileLimits.CUSTOM_INSTRUCTIONS}
+                    placeholder="Stylistic guidance only; cannot override safety rules."
+                    value={customAiInstructions}
+                    onChange={(e) => setCustomAiInstructions(e.target.value)}
+                    style={{ width: '100%', padding: '7px 8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                  />
+                </div>
+                <div>
+                  <label htmlFor="wiz-ai-restricted" style={{ display: 'block', fontSize: '12px', marginBottom: '4px' }}>
+                    Restricted Claims (Optional)
+                  </label>
+                  <textarea
+                    id="wiz-ai-restricted"
+                    rows={2}
+                    maxLength={BusinessAiProfileLimits.RESTRICTED_CLAIMS}
+                    placeholder="e.g. lifetime warranty, free installation, lowest price"
+                    value={restrictedClaims}
+                    onChange={(e) => setRestrictedClaims(e.target.value)}
+                    style={{ width: '100%', padding: '7px 8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                  />
+                </div>
+              </div>
             </div>
           </fieldset>
 

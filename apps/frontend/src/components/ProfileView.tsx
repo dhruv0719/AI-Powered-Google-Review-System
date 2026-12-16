@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import {
   AdminTenantDTO,
+  BrandVoiceGuidance,
+  BusinessAiProfileLimits,
   SubscriptionDTO,
   SubscriptionStatus,
   TenantUsageSummaryDTO,
@@ -46,6 +48,18 @@ export function ProfileView({
   const [ownerContactEmail, setOwnerContactEmail] = useState(tenant.ownerContactEmail || '');
   const [ownerContactPhone, setOwnerContactPhone] = useState(tenant.ownerContactPhone || '');
   const [operatorNotes, setOperatorNotes] = useState(tenant.operatorNotes || '');
+
+  // Tenant-scoped AI review profile (never exposed on public endpoints)
+  const [businessCategory, setBusinessCategory] = useState(tenant.businessCategory || '');
+  const [businessDescription, setBusinessDescription] = useState(tenant.businessDescription || '');
+  const [brandVoice, setBrandVoice] = useState<keyof typeof BrandVoiceGuidance>(
+    (tenant.brandVoice as keyof typeof BrandVoiceGuidance) || 'friendly_professional'
+  );
+  const [preferredLanguage, setPreferredLanguage] = useState(tenant.preferredLanguage || 'en');
+  const [customAiInstructions, setCustomAiInstructions] = useState(
+    tenant.customAiInstructions || ''
+  );
+  const [restrictedClaims, setRestrictedClaims] = useState(tenant.restrictedClaims || '');
   const [savingProfile, setSavingProfile] = useState(false);
   const [profileMsg, setProfileMsg] = useState<string | null>(null);
   const [profileError, setProfileError] = useState<string | null>(null);
@@ -84,6 +98,14 @@ export function ProfileView({
     setOwnerContactEmail(tenant.ownerContactEmail || '');
     setOwnerContactPhone(tenant.ownerContactPhone || '');
     setOperatorNotes(tenant.operatorNotes || '');
+    setBusinessCategory(tenant.businessCategory || '');
+    setBusinessDescription(tenant.businessDescription || '');
+    setBrandVoice(
+      (tenant.brandVoice as keyof typeof BrandVoiceGuidance) || 'friendly_professional'
+    );
+    setPreferredLanguage(tenant.preferredLanguage || 'en');
+    setCustomAiInstructions(tenant.customAiInstructions || '');
+    setRestrictedClaims(tenant.restrictedClaims || '');
     setProfileMsg(null);
     setProfileError(null);
   }, [tenant]);
@@ -174,9 +196,15 @@ export function ProfileView({
         ownerContactEmail: ownerContactEmail.trim() || null,
         ownerContactPhone: ownerContactPhone.trim() || null,
         operatorNotes: operatorNotes.trim() || null,
+        businessCategory: businessCategory.trim() || null,
+        businessDescription: businessDescription.trim() || null,
+        brandVoice,
+        preferredLanguage: preferredLanguage.trim().toLowerCase(),
+        customAiInstructions: customAiInstructions.trim() || null,
+        restrictedClaims: restrictedClaims.trim() || null,
       });
       onTenantUpdated(updated);
-      setProfileMsg('Business settings and operator CRM notes saved.');
+      setProfileMsg('Business settings, AI review profile, and operator CRM notes saved.');
     } catch (err: any) {
       if (err?.isAccessAuthError) onAccessError?.(err);
       setProfileError(err.message || 'Failed to update business settings');
@@ -522,6 +550,106 @@ export function ProfileView({
             <span style={{ display: 'block', fontSize: '11px', color: '#6b7280', marginTop: '4px' }}>
               External logo URLs are disabled for strict CSP and origin security; public customer headers use this brand color.
             </span>
+          </div>
+
+          {/* Tenant-scoped AI review profile */}
+          <div style={{ borderTop: '1px solid #e5e7eb', paddingTop: '14px' }}>
+            <h4 style={{ margin: '0 0 2px 0', fontSize: '14px' }}>AI Review Profile</h4>
+            <p style={{ margin: '0 0 10px 0', fontSize: '12px', color: '#6b7280' }}>
+              Injected as business context into the shared AI engine. Custom guidance is treated as
+              untrusted data and can never override platform safety rules.
+            </p>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
+              <div>
+                <label htmlFor="settings-ai-category" style={{ display: 'block', fontSize: '12px', fontWeight: 500, marginBottom: '4px' }}>
+                  Business Category
+                </label>
+                <input
+                  id="settings-ai-category"
+                  type="text"
+                  maxLength={BusinessAiProfileLimits.CATEGORY}
+                  placeholder="e.g. Car accessories shop"
+                  value={businessCategory}
+                  onChange={(e) => setBusinessCategory(e.target.value)}
+                  style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label htmlFor="settings-ai-brand-voice" style={{ display: 'block', fontSize: '12px', fontWeight: 500, marginBottom: '4px' }}>
+                  Brand Voice
+                </label>
+                <select
+                  id="settings-ai-brand-voice"
+                  value={brandVoice}
+                  onChange={(e) => setBrandVoice(e.target.value as keyof typeof BrandVoiceGuidance)}
+                  style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', backgroundColor: '#fff', boxSizing: 'border-box' }}
+                >
+                  {(Object.keys(BrandVoiceGuidance) as Array<keyof typeof BrandVoiceGuidance>).map((key) => (
+                    <option key={key} value={key}>
+                      {BrandVoiceGuidance[key].label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="settings-ai-language" style={{ display: 'block', fontSize: '12px', fontWeight: 500, marginBottom: '4px' }}>
+                  Preferred Review Language
+                </label>
+                <input
+                  id="settings-ai-language"
+                  type="text"
+                  maxLength={BusinessAiProfileLimits.PREFERRED_LANGUAGE}
+                  placeholder="en, hi, gu"
+                  value={preferredLanguage}
+                  onChange={(e) => setPreferredLanguage(e.target.value)}
+                  style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                />
+              </div>
+            </div>
+            <div style={{ marginTop: '10px' }}>
+              <label htmlFor="settings-ai-description" style={{ display: 'block', fontSize: '12px', fontWeight: 500, marginBottom: '4px' }}>
+                Business Description
+              </label>
+              <textarea
+                id="settings-ai-description"
+                rows={2}
+                maxLength={BusinessAiProfileLimits.DESCRIPTION}
+                placeholder="What the business does and what it is known for..."
+                value={businessDescription}
+                onChange={(e) => setBusinessDescription(e.target.value)}
+                style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+              />
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '12px', marginTop: '10px' }}>
+              <div>
+                <label htmlFor="settings-ai-instructions" style={{ display: 'block', fontSize: '12px', fontWeight: 500, marginBottom: '4px' }}>
+                  Custom AI Guidance (Optional)
+                </label>
+                <textarea
+                  id="settings-ai-instructions"
+                  rows={2}
+                  maxLength={BusinessAiProfileLimits.CUSTOM_INSTRUCTIONS}
+                  placeholder="Stylistic guidance only; cannot override safety rules."
+                  value={customAiInstructions}
+                  onChange={(e) => setCustomAiInstructions(e.target.value)}
+                  style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                />
+              </div>
+              <div>
+                <label htmlFor="settings-ai-restricted" style={{ display: 'block', fontSize: '12px', fontWeight: 500, marginBottom: '4px' }}>
+                  Restricted Claims (Optional)
+                </label>
+                <textarea
+                  id="settings-ai-restricted"
+                  rows={2}
+                  maxLength={BusinessAiProfileLimits.RESTRICTED_CLAIMS}
+                  placeholder="e.g. lifetime warranty, free installation, lowest price"
+                  value={restrictedClaims}
+                  onChange={(e) => setRestrictedClaims(e.target.value)}
+                  style={{ width: '100%', padding: '8px', border: '1px solid #d1d5db', borderRadius: '4px', boxSizing: 'border-box' }}
+                />
+              </div>
+            </div>
           </div>
 
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '12px' }}>
