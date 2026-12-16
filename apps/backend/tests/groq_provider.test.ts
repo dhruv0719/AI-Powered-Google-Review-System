@@ -6,6 +6,8 @@ import { PromptEngine } from '../src/ai/prompt_engine.js';
 import {
   AiProviderUnavailableError,
   AiMalformedResponseError,
+  AiPromptTooLargeError,
+  MAX_PROMPT_CHAR_LENGTH,
 } from '../src/ai/types.js';
 import { getEnv, resetEnv } from '../src/config/env.js';
 import { createTestApp } from './setup.js';
@@ -365,13 +367,63 @@ describe('GroqAiProvider Unit & Integration Tests', () => {
   });
 
   // 13.5. Bound Prompt Length
-  it('throws AiMalformedResponseError when prompt input character length exceeds 8000', async () => {
+  it('throws AiPromptTooLargeError when prompt input character length exceeds the safety ceiling', async () => {
     const provider = new GroqAiProvider({ apiKey: TEST_API_KEY });
-    const hugeMessage = { role: 'user' as const, content: 'x'.repeat(8001) };
+    const hugeMessage = {
+      role: 'user' as const,
+      content: 'x'.repeat(MAX_PROMPT_CHAR_LENGTH + 1),
+    };
 
+    await expect(provider.generateDraft({ promptMessages: [hugeMessage] })).rejects.toThrow(
+      AiPromptTooLargeError
+    );
     await expect(provider.generateDraft({ promptMessages: [hugeMessage] })).rejects.toThrow(
       AiMalformedResponseError
     );
+  });
+
+  it('accepts a realistic business-profile prompt within the safety ceiling', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      createMockResponse({
+        id: 'chatcmpl-profile-test',
+        model: 'openai/gpt-oss-20b',
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({
+                status: 'generated',
+                draft:
+                  'I had the seat covers fitted and a music system installed here, and both were handled neatly.',
+                reason_code: null,
+              }),
+            },
+          },
+        ],
+      })
+    );
+
+    const provider = new GroqAiProvider({ apiKey: TEST_API_KEY });
+    const messages = PromptEngine.buildPromptMessages({
+      rating: 5,
+      ratingLabel: 'Excellent',
+      sentiment: 'Very positive',
+      services: ['Seat Cover Installation', 'Music System Installation'],
+      customerFeedback: 'The seat covers were fitted neatly and the music system sounds great.',
+      businessName: 'Prime Car Accessories',
+      businessCategory: 'Car accessories shop',
+      businessDescription:
+        'We fit seat covers, install car music systems, and supply accessories for all car models.',
+      locationName: 'Main Branch',
+      brandVoice: 'friendly_professional',
+      customInstructions: 'Keep sentences short and natural.',
+      restrictedClaims: 'lifetime warranty, free installation, lowest price guarantee',
+      language: 'en',
+    });
+
+    const result = await provider.generateDraft({ promptMessages: messages });
+    expect(result.status).toBe('generated');
+    expect(result.draft).toBeTruthy();
   });
 
   // 14. HTTP 500 / 503 Upstream Failure

@@ -8,6 +8,9 @@ describe('PromptEngine Unit Tests', () => {
     expect(messages).toHaveLength(2);
     expect(messages[0].role).toBe('system');
     expect(messages[1].role).toBe('user');
+    expect(PromptEngine.getPromptCharacterCount(messages)).toBe(
+      messages[0].content.length + messages[1].content.length
+    );
   });
 
   it('includes authoritative rating, service context, and authenticity directives in system prompt', () => {

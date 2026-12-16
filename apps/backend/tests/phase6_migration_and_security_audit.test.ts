@@ -43,7 +43,7 @@ async function executeSqlFile(client: PGlite, sqlContent: string) {
   }
 }
 
-describe('Phase 6: Full Migration/Rollback (0000-0006), Brand-New Month Quota Race & Security Audit', () => {
+describe('Phase 6: Full Migration/Rollback (0000-0007), Brand-New Month Quota Race & Security Audit', () => {
   let app: FastifyInstance;
   let db: TestDb;
   const originalEnv = { ...process.env };
@@ -64,7 +64,7 @@ describe('Phase 6: Full Migration/Rollback (0000-0006), Brand-New Month Quota Ra
     resetEnv();
   });
 
-  it('1. executes full migrations 0000-0006 and safely runs rollbacks 0006 -> 0005 without deleting business/feedback data', async () => {
+  it('1. executes full migrations 0000-0007 and safely runs rollbacks 0006 -> 0005 without deleting business/feedback data', async () => {
     const client = new PGlite();
     const migrationFiles = fs
       .readdirSync(migrationsDir)
@@ -79,6 +79,7 @@ describe('Phase 6: Full Migration/Rollback (0000-0006), Brand-New Month Quota Ra
       '0004_add_ai_drafts_and_quota.sql',
       '0005_operator_managed_model.sql',
       '0006_ai_quota_reservations.sql',
+      '0007_amused_tyrannus.sql',
     ]);
 
     for (const file of migrationFiles) {

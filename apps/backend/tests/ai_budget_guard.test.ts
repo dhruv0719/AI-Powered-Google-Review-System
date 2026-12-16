@@ -128,4 +128,37 @@ describe('AiBudgetGuard (In-Process Groq Free Tier Protection)', () => {
     const usage = guard.getDailyUsage(now);
     expect(usage.tokens).toBe(650);
   });
+
+  it('7. fully refunds a reservation when no provider call was attempted', () => {
+    const now = 1700000000000;
+
+    const reservation = guard.acquireBudget(800, now);
+    expect(reservation.allowed).toBe(true);
+    expect(guard.getActiveRequests()).toBe(1);
+    expect(guard.getDailyUsage(now)).toEqual({ requests: 1, tokens: 800 });
+
+    guard.refundReservation(reservation.reservationId!);
+
+    expect(guard.getActiveRequests()).toBe(0);
+    expect(guard.getDailyUsage(now)).toEqual({ requests: 0, tokens: 0 });
+
+    // The refunded per-minute capacity is available again.
+    expect(guard.acquireBudget(800, now).allowed).toBe(true);
+  });
+
+  it('8. refunds only the identified reservation under concurrent requests', () => {
+    const now = 1700000000000;
+
+    const first = guard.acquireBudget(500, now);
+    const second = guard.acquireBudget(600, now + 1000);
+    expect(first.allowed).toBe(true);
+    expect(second.allowed).toBe(true);
+    expect(guard.getDailyUsage(now)).toEqual({ requests: 2, tokens: 1100 });
+
+    // Refunding the first reservation must not remove or charge the second one.
+    guard.refundReservation(first.reservationId!);
+
+    expect(guard.getActiveRequests()).toBe(1);
+    expect(guard.getDailyUsage(now)).toEqual({ requests: 1, tokens: 600 });
+  });
 });

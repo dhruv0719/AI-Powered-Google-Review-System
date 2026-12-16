@@ -763,6 +763,36 @@ describe('Public AI Draft Generation Integration Tests (POST /api/v1/public/qr/:
       const { campaign } = await setupActiveCampaign();
       const sessionCookie = await issueCustomerSession(campaign.code);
 
+      for (const language of ['x', 'ignore', 'en\nfoo', 'en_US']) {
+        const res = await app.inject({
+          method: 'POST',
+          url: `/api/v1/public/qr/${campaign.code}/generate-draft`,
+          headers: { origin: 'http://localhost:5173' },
+          cookies: { [CustomerSessionConstants.COOKIE_NAME]: sessionCookie },
+          payload: {
+            clientDraftId: crypto.randomUUID(),
+            feedback: 'The staff was courteous, punctual, and did an extraordinary job on our dinner.',
+            language,
+          },
+        });
+
+        expect(res.statusCode, language).toBe(400);
+        const body = res.json();
+        expect(body.error.code).toBe(ErrorCodes.VALIDATION_ERROR);
+      }
+    });
+
+    it('should accept and canonicalize valid language tags', async () => {
+      const { campaign } = await setupActiveCampaign();
+      const sessionCookie = await issueCustomerSession(campaign.code);
+      let capturedLanguage: string | undefined;
+
+      const feedback = 'The staff was courteous, punctual, and did an extraordinary job on our dinner.';
+      mockProvider.setCustomDraftHandler((options) => {
+        capturedLanguage = options.language;
+        return feedback;
+      });
+
       const res = await app.inject({
         method: 'POST',
         url: `/api/v1/public/qr/${campaign.code}/generate-draft`,
@@ -770,14 +800,14 @@ describe('Public AI Draft Generation Integration Tests (POST /api/v1/public/qr/:
         cookies: { [CustomerSessionConstants.COOKIE_NAME]: sessionCookie },
         payload: {
           clientDraftId: crypto.randomUUID(),
-          feedback: 'The staff was courteous, punctual, and did an extraordinary job on our dinner.',
-          language: 'x', // Too short (< 2)
+          feedback,
+          language: 'HI-Latn',
         },
       });
 
-      expect(res.statusCode).toBe(400);
-      const body = res.json();
-      expect(body.error.code).toBe(ErrorCodes.VALIDATION_ERROR);
+      expect(res.statusCode).toBe(200);
+      expect(res.json().status).toBe('generated');
+      expect(capturedLanguage).toBe('hi-latn');
     });
   });
 

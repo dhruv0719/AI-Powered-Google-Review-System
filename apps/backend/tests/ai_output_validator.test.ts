@@ -211,4 +211,49 @@ describe('OutputValidationPipeline Unit Tests', () => {
       }
     });
   });
+
+  describe('Restricted Claim Enforcement', () => {
+    const claims = 'lifetime warranty, free gift, free installation, lowest price guarantee';
+    const source = 'The seat covers were fitted neatly.';
+
+    function expectRestricted(draft: string) {
+      const res = OutputValidationPipeline.validate(draft, source, 5, claims);
+      expect(res.isValid, draft).toBe(false);
+      if (!res.isValid) {
+        expect(res.reasonCode).toBe('RESTRICTED_CLAIM_DETECTED');
+      }
+    }
+
+    it('rejects exact configured phrases', () => {
+      expectRestricted('I got a lifetime warranty and a free gift with my seat covers.');
+    });
+
+    it('rejects case, punctuation, hyphenation, spacing, and plural variants', () => {
+      expectRestricted('I got a LIFETIME WARRANTY!');
+      expectRestricted('They included a free-gift with the covers.');
+      expectRestricted('They included free   gifts with the covers.');
+      expectRestricted('The shop offered free installation.');
+      expectRestricted('They promised the lowest prices guarantee.');
+    });
+
+    it('does not reject overlapping words in unrelated contexts', () => {
+      const res = OutputValidationPipeline.validate(
+        'I received a gift card as a thank-you, and the warranty information was explained clearly.',
+        source,
+        5,
+        claims
+      );
+      expect(res.isValid).toBe(true);
+    });
+
+    it('does not enforce anything when no restricted claims are configured', () => {
+      const res = OutputValidationPipeline.validate(
+        'I got a lifetime warranty and a free gift with my seat covers.',
+        source,
+        5,
+        null
+      );
+      expect(res.isValid).toBe(true);
+    });
+  });
 });

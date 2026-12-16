@@ -9,9 +9,13 @@ import {
   qrCampaigns,
   ephemeralSessions,
   ephemeralSessionDrafts,
+  tenantAiQuotaReservations,
 } from '../src/drizzle/schema.js';
 import { AiOrchestrator } from '../src/ai/ai_orchestrator.js';
 import { MockAiProvider } from '../src/ai/adapters/mock_provider.js';
+import { AiBudgetGuard } from '../src/ai/budget_guard.js';
+import { PromptEngine } from '../src/ai/prompt_engine.js';
+import { AiPromptTooLargeError, MAX_PROMPT_CHAR_LENGTH } from '../src/ai/types.js';
 import { computePayloadFingerprint } from '../src/ai/fingerprint.js';
 import {
   canonicalizeLanguage,
@@ -184,10 +188,18 @@ describe('AiOrchestrator Integration & Unit Tests', () => {
       expect(() => canonicalizeLanguage('toolonglanguagecode')).toThrow(AiValidationError); // > 10 chars
     });
 
+    it('rejects control characters and malformed language tags', () => {
+      expect(() => canonicalizeLanguage('ignore')).toThrow(AiValidationError);
+      expect(() => canonicalizeLanguage('en\nfoo')).toThrow(AiValidationError);
+      expect(() => canonicalizeLanguage('en_US')).toThrow(AiValidationError);
+      expect(() => canonicalizeLanguage('en-US-extra')).toThrow(AiValidationError);
+    });
+
     it('canonicalizes uppercase and whitespace-padded valid language strings', () => {
       expect(canonicalizeLanguage(' EN ')).toBe('en');
       expect(canonicalizeLanguage('gu-IN')).toBe('gu-in');
       expect(canonicalizeLanguage('hi')).toBe('hi');
+      expect(canonicalizeLanguage('HI-Latn')).toBe('hi-latn');
     });
   });
 
@@ -230,6 +242,147 @@ describe('AiOrchestrator Integration & Unit Tests', () => {
       expect(fpBase).not.toBe(fpDiffText);
       expect(fpBase).not.toBe(fpDiffRating);
       expect(fpBase).not.toBe(fpDiffLang);
+    });
+
+    it('distinguishes omitted language from an explicit English language', () => {
+      const base = {
+        feedback: 'Great food and service',
+        rating: 5,
+        serviceIds: ['00000000-0000-0000-0000-000000000001'],
+      };
+
+      const omitted = computePayloadFingerprint(base);
+      const explicitEnglish = computePayloadFingerprint({ ...base, language: 'en' });
+      const uppercaseEnglish = computePayloadFingerprint({ ...base, language: 'EN' });
+
+      expect(omitted).not.toBe(explicitEnglish);
+      expect(explicitEnglish).toBe(uppercaseEnglish);
+    });
+  });
+
+  // --- 3.1 Language Idempotency and Request Bounds ---
+  describe('Language Idempotency and Request Bounds', () => {
+    it('treats a retry that adds an explicit language as a different payload', async () => {
+      const { session, service } = await createFixtureHierarchy();
+      const clientDraftId = crypto.randomUUID();
+      const baseInput = {
+        clientDraftId,
+        feedback: 'The food was fresh and the service was warm.',
+        rating: 5,
+        serviceIds: [service.id],
+      };
+
+      const first = await orchestrator.generateDraft(db, session.id, baseInput);
+      expect(first.status).toBe('generated');
+
+      await expect(
+        orchestrator.generateDraft(db, session.id, { ...baseInput, language: 'en' })
+      ).rejects.toThrow(IdempotencyConflictError);
+    });
+
+    it('rejects more than the maximum selected services before budget or lease reservation', async () => {
+      const { session } = await createFixtureHierarchy();
+      const budgetGuard = new AiBudgetGuard();
+      const localOrchestrator = new AiOrchestrator(new MockAiProvider(), budgetGuard);
+      const tooManyServiceIds = Array.from(
+        { length: AiAssistantConstants.MAX_SELECTED_SERVICES + 1 },
+        () => crypto.randomUUID()
+      );
+
+      await expect(
+        localOrchestrator.generateDraft(db, session.id, {
+          clientDraftId: crypto.randomUUID(),
+          feedback: 'The food was fresh and the service was warm.',
+          rating: 5,
+          serviceIds: tooManyServiceIds,
+        })
+      ).rejects.toThrow(AiValidationError);
+
+      expect(budgetGuard.getDailyUsage()).toEqual({ requests: 0, tokens: 0 });
+      expect(budgetGuard.getActiveRequests()).toBe(0);
+
+      const [storedSession] = await db
+        .select()
+        .from(ephemeralSessions)
+        .where(eq(ephemeralSessions.id, session.id));
+      expect(storedSession.generationsRemaining).toBe(3);
+      expect(storedSession.generationLockToken).toBeNull();
+    });
+
+    it('rejects an oversized final prompt before lease, quota, or global budget reservation', async () => {
+      const { session, service } = await createFixtureHierarchy();
+      const budgetGuard = new AiBudgetGuard();
+      const localOrchestrator = new AiOrchestrator(new MockAiProvider(), budgetGuard);
+      const lengthSpy = vi
+        .spyOn(PromptEngine, 'getPromptCharacterCount')
+        .mockReturnValue(MAX_PROMPT_CHAR_LENGTH + 1);
+
+      try {
+        await expect(
+          localOrchestrator.generateDraft(db, session.id, {
+            clientDraftId: crypto.randomUUID(),
+            feedback: 'The food was fresh and the service was warm.',
+            rating: 5,
+            serviceIds: [service.id],
+          })
+        ).rejects.toThrow(AiValidationError);
+
+        expect(budgetGuard.getDailyUsage()).toEqual({ requests: 0, tokens: 0 });
+        expect(budgetGuard.getActiveRequests()).toBe(0);
+
+        const [storedSession] = await db
+          .select()
+          .from(ephemeralSessions)
+          .where(eq(ephemeralSessions.id, session.id));
+        expect(storedSession.generationsRemaining).toBe(3);
+        expect(storedSession.generationLockToken).toBeNull();
+
+        const reservations = await db
+          .select()
+          .from(tenantAiQuotaReservations)
+          .where(eq(tenantAiQuotaReservations.sessionId, session.id));
+        expect(reservations).toHaveLength(0);
+      } finally {
+        lengthSpy.mockRestore();
+      }
+    });
+
+    it('refunds global budget and releases quota when a provider rejects the prompt pre-flight', async () => {
+      const { session, service } = await createFixtureHierarchy();
+      const budgetGuard = new AiBudgetGuard();
+      const rejectingProvider = {
+        providerName: 'forced-prompt-too-large',
+        generateDraft: async () => {
+          throw new AiPromptTooLargeError('forced prompt ceiling failure');
+        },
+      };
+      const localOrchestrator = new AiOrchestrator(rejectingProvider as any, budgetGuard);
+
+      await expect(
+        localOrchestrator.generateDraft(db, session.id, {
+          clientDraftId: crypto.randomUUID(),
+          feedback: 'The food was fresh and the service was warm.',
+          rating: 5,
+          serviceIds: [service.id],
+        })
+      ).rejects.toThrow(AiValidationError);
+
+      expect(budgetGuard.getDailyUsage()).toEqual({ requests: 0, tokens: 0 });
+      expect(budgetGuard.getActiveRequests()).toBe(0);
+
+      const [storedSession] = await db
+        .select()
+        .from(ephemeralSessions)
+        .where(eq(ephemeralSessions.id, session.id));
+      expect(storedSession.generationsRemaining).toBe(3);
+      expect(storedSession.generationLockToken).toBeNull();
+
+      const reservations = await db
+        .select()
+        .from(tenantAiQuotaReservations)
+        .where(eq(tenantAiQuotaReservations.sessionId, session.id));
+      expect(reservations.length).toBe(1);
+      expect(reservations.every((r: any) => r.status === 'released')).toBe(true);
     });
   });
 
