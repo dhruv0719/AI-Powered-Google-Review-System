@@ -117,6 +117,36 @@ describe('CustomerReviewFlow Component (Unified Review Journey)', () => {
     });
   });
 
+  it('4b. should cap service selection at the shared maximum and show a notice', async () => {
+    vi.spyOn(publicApi, 'createPublicSession').mockResolvedValue({
+      expiresAt: new Date().toISOString(),
+    });
+
+    const services = Array.from({ length: 21 }, (_, index) => ({
+      id: `srv_${index + 1}`,
+      name: `Service ${index + 1}`,
+    }));
+
+    render(<CustomerReviewFlow {...defaultProps} services={services} />);
+
+    for (let index = 1; index <= 20; index++) {
+      fireEvent.click(screen.getByText(`Service ${index}`));
+    }
+
+    expect(screen.getByText('Service 20').closest('button')).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    fireEvent.click(screen.getByText('Service 21'));
+
+    expect(screen.getByText('Service 21').closest('button')).toHaveAttribute(
+      'aria-pressed',
+      'false'
+    );
+    expect(screen.getByText('You can select up to 20 services.')).toBeInTheDocument();
+  });
+
   it('5. should deduplicate concurrent user interactions to a single session creation request', async () => {
     let resolveSession: (val: any) => void;
     const slowSessionPromise = new Promise((resolve) => {

@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect } from 'react';
 import {
+  AiAssistantConstants,
   DraftGenerationRequestInput,
   ErrorCodes,
   isValidGoogleReviewUrl,
@@ -180,6 +181,12 @@ export function AiDraftAssistant({
       setServiceValidationError('Please select at least one service before polishing with AI.');
       return;
     }
+    if (serviceIds.length > AiAssistantConstants.MAX_SELECTED_SERVICES) {
+      setServiceValidationError(
+        `Please select no more than ${AiAssistantConstants.MAX_SELECTED_SERVICES} services before polishing with AI.`
+      );
+      return;
+    }
     setServiceValidationError(null);
 
     let payloadToSend: DraftGenerationRequestInput;
@@ -200,7 +207,7 @@ export function AiDraftAssistant({
         feedback: (feedbackText || '').trim(),
         rating,
         serviceIds: [...serviceIds],
-        language: 'en',
+        // Omit language so the backend applies the business's configured preferred language.
       };
 
       pendingRequestRef.current = { clientDraftId, payload: payloadToSend };
@@ -319,12 +326,18 @@ export function AiDraftAssistant({
             setIsRetryable(true);
             break;
 
-          case ErrorCodes.OUTPUT_GUARDRAIL_FAILED:
+          case ErrorCodes.OUTPUT_GUARDRAIL_FAILED: {
+            // Prefer the server's specific restricted-claim guidance; otherwise keep the
+            // stable user-facing fallback instead of exposing a generic internal code label.
+            const restrictedClaimMessage =
+              typeof err.message === 'string' && /restrict/i.test(err.message) ? err.message : null;
             setErrorMessage(
-              "We couldn't generate a suitable draft from this feedback. Tap Retry to try again, or adjust your feedback."
+              restrictedClaimMessage ||
+                "We couldn't generate a suitable draft from this feedback. Tap Retry to try again, or adjust your feedback."
             );
             setIsRetryable(true);
             break;
+          }
 
           case ErrorCodes.AI_PROVIDER_UNAVAILABLE:
             setErrorMessage(

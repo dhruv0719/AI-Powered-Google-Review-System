@@ -166,6 +166,12 @@ export const api = {
     ownerContactEmail?: string | null;
     ownerContactPhone?: string | null;
     operatorNotes?: string | null;
+    businessCategory?: string | null;
+    businessDescription?: string | null;
+    brandVoice?: string;
+    preferredLanguage?: string;
+    customAiInstructions?: string | null;
+    restrictedClaims?: string | null;
   }) =>
     request<AdminTenantDTO>('/admin/tenants', {
       method: 'POST',

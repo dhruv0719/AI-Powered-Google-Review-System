@@ -1,4 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
+import { AiAssistantConstants } from '@review-system/shared';
 import { publicApi } from '../services/publicApi.js';
 import { AiDraftAssistant } from './AiDraftAssistant.js';
 
@@ -54,6 +55,7 @@ export function CustomerReviewFlow({
   const [sessionInitiated, setSessionInitiated] = useState(false);
   const [isAiGenerating, setIsAiGenerating] = useState(false);
   const [activeDraftText, setActiveDraftText] = useState<string | null>(null);
+  const [serviceSelectionNotice, setServiceSelectionNotice] = useState<string | null>(null);
 
   useEffect(() => {
     setAvailableServices(services);
@@ -107,9 +109,18 @@ export function CustomerReviewFlow({
   const toggleService = (serviceId: string) => {
     sessionFailedRef.current = false;
     ensureSession();
-    setSelectedServiceIds((prev) =>
-      prev.includes(serviceId) ? prev.filter((id) => id !== serviceId) : [...prev, serviceId]
-    );
+    setSelectedServiceIds((prev) => {
+      if (!prev.includes(serviceId) && prev.length >= AiAssistantConstants.MAX_SELECTED_SERVICES) {
+        setServiceSelectionNotice(
+          `You can select up to ${AiAssistantConstants.MAX_SELECTED_SERVICES} services.`
+        );
+        return prev;
+      }
+      setServiceSelectionNotice(null);
+      return prev.includes(serviceId)
+        ? prev.filter((id) => id !== serviceId)
+        : [...prev, serviceId];
+    });
   };
 
   const handleRequestSessionRenew = async (): Promise<boolean> => {
@@ -285,8 +296,10 @@ export function CustomerReviewFlow({
             >
               Which services did you use? <span style={{ color: '#dc2626' }} aria-hidden="true">*</span>
             </label>
-            <span style={{ fontSize: '12px', color: '#707978' }}>
-              Select at least one
+            <span style={{ fontSize: '12px', color: serviceSelectionNotice ? '#B91C1C' : '#707978' }}>
+              {serviceSelectionNotice
+                ? serviceSelectionNotice
+                : `Select 1–${AiAssistantConstants.MAX_SELECTED_SERVICES}`}
             </span>
           </div>
 

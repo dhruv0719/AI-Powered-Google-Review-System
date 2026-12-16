@@ -289,6 +289,20 @@ describe('AiDraftAssistant Component', () => {
     expect(apiSpy).not.toHaveBeenCalled();
   });
 
+  it('7b. should reject more than the maximum allowed services before calling the API', () => {
+    const apiSpy = vi.spyOn(publicApi, 'generateAiDraft');
+    const tooManyServices = Array.from({ length: 21 }, (_, index) => `srv_${index}`);
+
+    render(<AiDraftAssistant {...defaultProps} serviceIds={tooManyServices} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /polish with ai/i }));
+
+    expect(screen.getByTestId('ai-service-validation-error')).toHaveTextContent(
+      'Please select no more than 20 services before polishing with AI.'
+    );
+    expect(apiSpy).not.toHaveBeenCalled();
+  });
+
   it('8. should clear service validation error when serviceIds are provided', async () => {
     vi.spyOn(publicApi, 'generateAiDraft');
 
@@ -645,6 +659,26 @@ describe('AiDraftAssistant Component', () => {
     // Verification: Both calls used the EXACT same clientDraftId!
     expect(capturedDraftIds).toHaveLength(2);
     expect(capturedDraftIds[0]).toBe(capturedDraftIds[1]);
+  });
+
+  it('11d. should surface the actionable restricted-claim message from the server', async () => {
+    vi.spyOn(publicApi, 'generateAiDraft').mockRejectedValue(
+      new PublicApiError(
+        'This draft includes a claim the business has restricted. Please adjust your feedback or write your review directly.',
+        502,
+        ErrorCodes.OUTPUT_GUARDRAIL_FAILED
+      )
+    );
+
+    render(<AiDraftAssistant {...defaultProps} />);
+
+    fireEvent.click(screen.getByRole('button', { name: /polish with ai/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ai-error-notice')).toHaveTextContent(
+        'This draft includes a claim the business has restricted. Please adjust your feedback or write your review directly.'
+      );
+    });
   });
 
   it('12. should never automatically retry on failure', async () => {
