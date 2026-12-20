@@ -48,11 +48,11 @@ describe('AiDraftAssistant Component', () => {
     expect(apiSpy).not.toHaveBeenCalled();
   });
 
-  it('1b. should enable Polish button and generate review even when feedback is empty', async () => {
+  it('1b. should enable Polish button with empty feedback and show insufficient_context guidance without a draft', async () => {
     const mockResponse = {
-      status: 'generated' as const,
-      draft: 'The car detailing was executed with meticulous attention to detail.',
-      generationsRemaining: 2,
+      status: 'insufficient_context' as const,
+      draft: null,
+      generationsRemaining: 3,
       isReplay: false,
     };
     const apiSpy = vi.spyOn(publicApi, 'generateAiDraft').mockResolvedValue(mockResponse);
@@ -73,7 +73,13 @@ describe('AiDraftAssistant Component', () => {
         })
       );
     });
-    expect(screen.getByTestId('ai-draft-card')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.getByTestId('ai-insufficient-context')).toHaveTextContent(
+        'To help the AI assistant write a helpful review, please add a bit more detail'
+      );
+    });
+    expect(screen.queryByTestId('ai-draft-card')).not.toBeInTheDocument();
+    expect(screen.getByTestId('ai-quota-indicator')).toHaveTextContent('3 drafts remaining');
   });
 
   it('1c. should enable Polish button and generate review with short comments (< 10 graphemes)', async () => {
