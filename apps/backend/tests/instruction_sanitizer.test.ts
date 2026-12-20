@@ -239,6 +239,19 @@ describe('DeterministicInstructionSanitizer Unit Tests', () => {
       expect(result.acceptedExperienceText).toBeNull();
       expect(result.reasonCode).toBe('INSUFFICIENT_AFTER_TAG_STRIPPING');
     });
+
+    it.each([
+      ['zero-width space', '\u200B'],
+      ['other invisible formatting characters', '\u200B\u200E\u2060\uFEFF\u00AD'],
+      ['punctuation only', '!!!'],
+      ['symbol and emoji only', '👍🏽 😀 $$$ ★★★'],
+      ['PII placeholders only', '[EMAIL][PHONE][CARD_REDACTED][ID_REDACTED]'],
+    ])('returns INSUFFICIENT_CONTEXT for effectively empty feedback: %s', (_label, input) => {
+      const result = DeterministicInstructionSanitizer.sanitize(input);
+      expect(result.category).toBe('INSUFFICIENT_CONTEXT');
+      expect(result.acceptedExperienceText).toBeNull();
+      expect(result.reasonCode).toBe('NON_SUBSTANTIVE_INPUT');
+    });
   });
 
   // 3. Genuine Reported Speech & Experiences (UNCHANGED)

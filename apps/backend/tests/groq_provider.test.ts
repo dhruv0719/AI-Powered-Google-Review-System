@@ -267,6 +267,61 @@ describe('GroqAiProvider Unit & Integration Tests', () => {
     );
   });
 
+  it('never stores or serializes raw provider content or untrusted status values in malformed errors', async () => {
+    const provider = new GroqAiProvider({ apiKey: TEST_API_KEY });
+    const marker = 'AUD01_GROQ_PII_MARKER_e5b9c4a1';
+
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      createMockResponse({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: `{"status":"generated","draft":"${marker}`,
+            },
+          },
+        ],
+      })
+    );
+
+    try {
+      await provider.generateDraft({ promptMessages: [] });
+      expect.unreachable('Should have thrown');
+    } catch (err: any) {
+      expect(err).toBeInstanceOf(AiMalformedResponseError);
+      expect(err.message).not.toContain(marker);
+      expect(err.providerName).toBe('groq');
+      expect(err.reasonCode).toBe('INVALID_JSON_CONTENT');
+      expect('rawPayload' in err).toBe(false);
+      expect(JSON.stringify(err)).not.toContain(marker);
+    }
+
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      createMockResponse({
+        choices: [
+          {
+            message: {
+              role: 'assistant',
+              content: JSON.stringify({ status: marker, draft: null }),
+            },
+          },
+        ],
+      })
+    );
+
+    try {
+      await provider.generateDraft({ promptMessages: [] });
+      expect.unreachable('Should have thrown');
+    } catch (err: any) {
+      expect(err).toBeInstanceOf(AiMalformedResponseError);
+      expect(err.message).not.toContain(marker);
+      expect(err.providerName).toBe('groq');
+      expect(err.reasonCode).toBe('INVALID_STATUS');
+      expect('rawPayload' in err).toBe(false);
+      expect(JSON.stringify(err)).not.toContain(marker);
+    }
+  });
+
   // 9. Invalid response structure
   it('throws AiMalformedResponseError when schema validation fails in content', async () => {
     const provider = new GroqAiProvider({ apiKey: TEST_API_KEY });

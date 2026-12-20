@@ -457,8 +457,9 @@ describe('Phase 5: Durable AI Quota Reservation Crash Recovery, Public QR Harden
     // Step 2: Anonymous session issuance
     const { cookie: custCookie } = await createAnonymousCustomerSession(code);
 
-    // Step 3: Draft #1 with Rating + Services ONLY (NO written notes)
+    // Step 3: Draft #1 with rating, service, and customer-written feedback
     const draft1Id = crypto.randomUUID();
+    const draft1Feedback = 'Seat covers fit well and the installation was tidy.';
     const gen1 = await app.inject({
       method: 'POST',
       url: `/api/v1/public/qr/${code}/generate-draft`,
@@ -468,6 +469,7 @@ describe('Phase 5: Durable AI Quota Reservation Crash Recovery, Public QR Harden
         clientDraftId: draft1Id,
         rating: 5,
         serviceIds: [serviceId],
+        feedback: draft1Feedback,
       },
     });
     expect(gen1.statusCode).toBe(200);
@@ -501,6 +503,7 @@ describe('Phase 5: Durable AI Quota Reservation Crash Recovery, Public QR Harden
         clientDraftId: draft1Id,
         rating: 5,
         serviceIds: [serviceId],
+        feedback: draft1Feedback,
       },
     });
     expect(replay.statusCode).toBe(200);

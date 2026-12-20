@@ -1,11 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import Fastify from 'fastify';
-import { getEnv } from '../src/config/env.js';
+import { buildServer } from '../src/server.js';
 
 describe('Log Redaction Integration Tests', () => {
   it('should redact sensitive PII (feedback, contact, password, cookie) from logs', async () => {
     let loggedData = '';
-    const env = getEnv();
 
     const server = Fastify({
       logger: {
@@ -71,6 +70,61 @@ describe('Log Redaction Integration Tests', () => {
     expect(loggedData).not.toContain('secret_token_12345');
 
     // Verify censor token is present
+    expect(loggedData).toContain('[REDACTED]');
+  });
+
+  it('uses the real app logger serializers/redaction to prevent rawPayload, message, and stack leaks', async () => {
+    const marker = 'AUD01_LOG_MARKER_7f3c2b9a_DO_NOT_LOG';
+    const logs: string[] = [];
+    const stream = {
+      write: (msg: string) => {
+        logs.push(msg);
+      },
+    };
+
+    const server = buildServer({ logger: { level: 'info', stream } });
+    await server.ready();
+
+    const legacyError = new Error(`RAW_SECRET_MESSAGE_${marker}`);
+    legacyError.name = 'LegacyProviderError';
+    Object.assign(legacyError, {
+      code: 'LEGACY_PROVIDER_CODE',
+      providerName: 'legacy-provider',
+      reasonCode: 'RAW_PROVIDER_FAILURE',
+      rawPayload: {
+        pii: marker,
+        nested: { customer: marker },
+      },
+    });
+
+    const log = server.log as unknown as {
+      error: (obj: unknown, msg?: string) => void;
+    };
+
+    log.error({ err: legacyError }, 'legacy err key');
+    log.error({ error: legacyError }, 'legacy error key');
+    log.error(legacyError, 'legacy direct error');
+    log.error({ rawPayload: { pii: marker } }, 'top-level rawPayload');
+    log.error({ nested: { rawPayload: { pii: marker } } }, 'nested rawPayload');
+    log.error({ a: { b: { rawPayload: { pii: marker } } } }, 'deep rawPayload');
+    log.error(
+      { rawPayload: { pii: marker }, err: { rawPayload: { pii: marker } } },
+      'combined rawPayload'
+    );
+
+    await server.close();
+
+    const loggedData = logs.join('\n');
+    expect(loggedData).not.toContain(marker);
+    expect(loggedData).not.toContain('RAW_SECRET_MESSAGE');
+
+    // Structured safe metadata is preserved.
+    expect(loggedData).toContain('LegacyProviderError');
+    expect(loggedData).toContain('LEGACY_PROVIDER_CODE');
+    expect(loggedData).toContain('legacy-provider');
+    expect(loggedData).toContain('RAW_PROVIDER_FAILURE');
+
+    // Redaction censor is used for rawPayload fields.
     expect(loggedData).toContain('[REDACTED]');
   });
 });

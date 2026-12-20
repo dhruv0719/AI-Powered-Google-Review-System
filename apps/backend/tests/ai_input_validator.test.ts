@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import { MeaningfulInputValidator } from '../src/ai/input_validator';
+import {
+  hasSubstantiveFeedbackContent,
+  normalizeForSubstantiveCheck,
+} from '../src/ai/substantive_feedback';
 import { BOUNDARY_FIXTURES, MULTILINGUAL_FIXTURES } from './fixtures/ai_fixtures';
 
 describe('MeaningfulInputValidator Unit Tests', () => {
@@ -234,6 +238,67 @@ describe('MeaningfulInputValidator Unit Tests', () => {
 
       const resHi = MeaningfulInputValidator.validate('प्रबंधन की व्यवस्था देखिए।');
       expect(resHi.isValid).toBe(true);
+    });
+  });
+
+  describe('Substantive Content And Effectively Empty Feedback (AC-AI-003)', () => {
+    it('reports empty input as invalid rather than valid', () => {
+      for (const input of ['', '   \n\t  ']) {
+        const res = MeaningfulInputValidator.validate(input);
+        expect(res.isValid).toBe(false);
+        if (!res.isValid) {
+          expect(res.reasonCode).toBe('NON_SUBSTANTIVE_INPUT');
+        }
+      }
+    });
+
+    it.each([
+      ['zero-width space', '\u200B'],
+      ['multiple invisible formatting characters', '\u200B\u200E\u2060\uFEFF\u00AD'],
+      ['punctuation only', '!!!'],
+      ['symbol and emoji only', '👍🏽 😀 $$$ ★★★'],
+      ['PII placeholder only', '[EMAIL][PHONE][CARD_REDACTED][ID_REDACTED]'],
+      ['combining marks only', '\u0301\u0308'],
+    ])('rejects effectively empty input: %s', (_label, input) => {
+      const res = MeaningfulInputValidator.validate(input);
+      expect(res.isValid).toBe(false);
+      if (!res.isValid) {
+        expect(res.reasonCode).toBe('NON_SUBSTANTIVE_INPUT');
+      }
+    });
+
+    it('accepts meaningful short English, Gujarati, and Hindi feedback without a minimum length', () => {
+      expect(MeaningfulInputValidator.validate('Great!').isValid).toBe(true);
+      expect(MeaningfulInputValidator.validate('Good food').isValid).toBe(true);
+      expect(MeaningfulInputValidator.validate('સરસ!', 'gu').isValid).toBe(true);
+      expect(MeaningfulInputValidator.validate('ખૂબ સારું!', 'gu').isValid).toBe(true);
+      expect(MeaningfulInputValidator.validate('बढ़िया!', 'hi').isValid).toBe(true);
+      expect(MeaningfulInputValidator.validate('बहुत अच्छा!', 'hi').isValid).toBe(true);
+    });
+
+    it('accepts meaningful feedback that also contains PII or a placeholder', () => {
+      const res1 = MeaningfulInputValidator.validate(
+        'The food was fresh and the service was warm. Email a@b.com.'
+      );
+      expect(res1.isValid).toBe(true);
+
+      const res2 = MeaningfulInputValidator.validate('The staff were polite [PHONE]');
+      expect(res2.isValid).toBe(true);
+    });
+
+    it('uses Unicode letter/number checks without corrupting combining marks or Indic text', () => {
+      expect(hasSubstantiveFeedbackContent('e\u0301')).toBe(true);
+      expect(hasSubstantiveFeedbackContent('સરસ!')).toBe(true);
+      expect(hasSubstantiveFeedbackContent('बढ़िया!')).toBe(true);
+      expect(hasSubstantiveFeedbackContent('123456789')).toBe(true);
+      expect(hasSubstantiveFeedbackContent('😀👍🏽')).toBe(false);
+      expect(hasSubstantiveFeedbackContent('\u200B\u200B')).toBe(false);
+      expect(hasSubstantiveFeedbackContent('[EMAIL]')).toBe(false);
+      expect(hasSubstantiveFeedbackContent('Great! [EMAIL]')).toBe(true);
+
+      // Normalization is check-only and must preserve the original combining sequence.
+      expect(normalizeForSubstantiveCheck('e\u0301')).toBe('\u00E9');
+      expect('e\u0301'.normalize('NFC')).toBe('\u00E9');
     });
   });
 });

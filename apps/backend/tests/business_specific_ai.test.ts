@@ -238,13 +238,11 @@ describe('Business-specific AI review generation (tenant AI profiles)', () => {
     expect(prompt!.payload.brand_voice).toBe('friendly_professional');
     expect(prompt!.payload.brand_voice_guidance).toMatch(/warm but professional/i);
     expect(prompt!.payload.preferred_language).toBe('en');
-    expect(prompt!.payload.selected_services).toEqual(
-      expect.arrayContaining([
-        'Seat Cover Installation',
-        'Music System Installation',
-        'Car Accessory Fitting',
-      ])
-    );
+    expect(prompt!.payload.selected_services).toEqual([
+      'Seat Cover Installation',
+      'Music System Installation',
+      'Car Accessory Fitting',
+    ]);
     expect(prompt!.payload.restricted_claims).toContain('lifetime warranty');
     expect(prompt!.payload.custom_instructions).toBeNull();
 
@@ -278,9 +276,11 @@ describe('Business-specific AI review generation (tenant AI profiles)', () => {
     expect(prompt!.payload.business_category).toBe('Beauty salon');
     expect(prompt!.payload.brand_voice).toBe('friendly');
     expect(prompt!.payload.brand_voice_guidance).toMatch(/friendly everyday customer/i);
-    expect(prompt!.payload.selected_services).toEqual(
-      expect.arrayContaining(['Haircut', 'Hair Styling', 'Hair Colouring'])
-    );
+    expect(prompt!.payload.selected_services).toEqual([
+      'Haircut',
+      'Hair Styling',
+      'Hair Colouring',
+    ]);
     expect(prompt!.payload.business_description).toContain('colouring');
 
     const serialized = JSON.stringify(prompt!.payload).toLowerCase();
@@ -310,9 +310,7 @@ describe('Business-specific AI review generation (tenant AI profiles)', () => {
     expect(prompt!.payload.business_category).toBe('Restaurant');
     expect(prompt!.payload.brand_voice).toBe('warm_casual');
     expect(prompt!.payload.brand_voice_guidance).toMatch(/warm, casual, welcoming/i);
-    expect(prompt!.payload.selected_services).toEqual(
-      expect.arrayContaining(['Dining', 'Food Service', 'Takeaway'])
-    );
+    expect(prompt!.payload.selected_services).toEqual(['Dining', 'Food Service', 'Takeaway']);
 
     const serialized = JSON.stringify(prompt!.payload).toLowerCase();
     expect(serialized).not.toContain('haircut');
@@ -630,6 +628,9 @@ describe('Business-specific AI review generation (tenant AI profiles)', () => {
 
     const variants = [
       'I got a LIFETIME WARRANTY with my seat covers.',
+      'I got a life\u200Btime warranty with my seat covers.',
+      'I got a l\u0456fetime warranty with my seat covers.',
+      'I got a \u202Elifetime\u202C warranty with my seat covers.',
       'The team included a free-gift with the covers.',
       'They included free   gifts with the covers.',
       'The shop offered free installation.',
@@ -743,5 +744,129 @@ describe('Business-specific AI review generation (tenant AI profiles)', () => {
       .from(ephemeralSessions)
       .where(eq(ephemeralSessions.issuedCode, fixture.campaignCode));
     expect(sessionRow.generationsRemaining).toBe(2);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Scenario 14: Unicode-safe profile limits, normalization, and persistence
+  // ---------------------------------------------------------------------------
+  it('14. Unicode profile limits: normalizes before final code-point validation and persists emoji/combining text safely', async () => {
+    const seeded = await seedTenantWithAdminAccess(app, db, {
+      email: `unicode_profile_${crypto.randomUUID().slice(0, 8)}@test.com`,
+      businessName: 'Unicode Profile Motors',
+    });
+
+    const hasLoneSurrogate = (value: string) =>
+      /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(value);
+    const codePointCount = (value: string) => Array.from(value).length;
+    const isWellFormedUnicode = (value: string) => {
+      const candidate = value as unknown as { isWellFormed?: () => boolean };
+      return typeof candidate.isWellFormed === 'function'
+        ? candidate.isWellFormed()
+        : !hasLoneSurrogate(value);
+    };
+
+    // 80 emoji = 80 code points / 160 UTF-16 code units: valid for VARCHAR(80) and accepted.
+    const emojiCategory = '😀'.repeat(80);
+    const emojiRes = await patchTenant(seeded.tenantId, seeded.cookie, {
+      businessCategory: emojiCategory,
+    });
+    expect(emojiRes.statusCode).toBe(200);
+    expect(emojiRes.json().businessCategory).toBe(emojiCategory);
+    expect(codePointCount(emojiRes.json().businessCategory)).toBe(80);
+    expect(isWellFormedUnicode(emojiRes.json().businessCategory)).toBe(true);
+
+    // 81 emoji code points exceeds the final limit.
+    const emojiTooLong = await patchTenant(seeded.tenantId, seeded.cookie, {
+      businessCategory: '😀'.repeat(81),
+    });
+    expect(emojiTooLong.statusCode).toBe(400);
+    expect(emojiTooLong.json().error.code).toBe(ErrorCodes.VALIDATION_ERROR);
+
+    // 500 decomposed e+combining acute code points normalize to 500 precomposed é code points.
+    const decomposedDescription = 'e\u0301'.repeat(500);
+    const combiningRes = await patchTenant(seeded.tenantId, seeded.cookie, {
+      businessDescription: decomposedDescription,
+    });
+    expect(combiningRes.statusCode).toBe(200);
+    expect(combiningRes.json().businessDescription).toBe('é'.repeat(500));
+    expect(codePointCount(combiningRes.json().businessDescription)).toBe(500);
+
+    // Raw 80 code points whose NFC expands to 81 code points fails the final length check.
+    const nfcExpansion = 'x'.repeat(78) + 'q\u0344';
+    const expansionRes = await patchTenant(seeded.tenantId, seeded.cookie, {
+      businessCategory: nfcExpansion,
+    });
+    expect(expansionRes.statusCode).toBe(400);
+    expect(expansionRes.json().error.code).toBe(ErrorCodes.VALIDATION_ERROR);
+    expect(
+      expansionRes.json().error.details.some((detail: any) => detail.field === 'businessCategory')
+    ).toBe(true);
+
+    // Exact ASCII max length still accepted (existing contract).
+    const asciiMaxRes = await patchTenant(seeded.tenantId, seeded.cookie, {
+      businessCategory: 'x'.repeat(80),
+    });
+    expect(asciiMaxRes.statusCode).toBe(200);
+    expect(asciiMaxRes.json().businessCategory).toBe('x'.repeat(80));
+
+    // Persisted values remain well-formed Unicode within PostgreSQL VARCHAR code-point limits.
+    await patchTenant(seeded.tenantId, seeded.cookie, {
+      businessCategory: emojiCategory,
+    });
+    const [persisted] = await db
+      .select()
+      .from(tenants)
+      .where(eq(tenants.id, seeded.tenantId));
+    expect(persisted.businessCategory).toBe(emojiCategory);
+    expect(persisted.businessDescription).toBe('é'.repeat(500));
+    expect(codePointCount(persisted.businessCategory)).toBe(80);
+    expect(codePointCount(persisted.businessDescription)).toBe(500);
+    expect(isWellFormedUnicode(persisted.businessCategory)).toBe(true);
+    expect(isWellFormedUnicode(persisted.businessDescription)).toBe(true);
+  });
+
+  // ---------------------------------------------------------------------------
+  // Scenario 15: Deterministic selected-service ordering
+  // ---------------------------------------------------------------------------
+  it('15. orders selected services by displayOrder then name and keeps repeated requests stable', async () => {
+    const fixture = await createFixture({
+      displayName: 'Deterministic Order Motors',
+      brandVoice: 'friendly',
+      preferredLanguage: 'en',
+      serviceNames: ['Zeta Service', 'Alpha Service', 'Middle Service'],
+      feedback: 'The food was fresh and the service was attentive.',
+    });
+
+    // Zeta has displayOrder 2; Alpha and Middle share displayOrder 1 so name breaks the tie.
+    await db
+      .update(services)
+      .set({ displayOrder: 2 })
+      .where(eq(services.id, fixture.serviceIds[0]!));
+    await db
+      .update(services)
+      .set({ displayOrder: 1 })
+      .where(eq(services.id, fixture.serviceIds[1]!));
+    await db
+      .update(services)
+      .set({ displayOrder: 1 })
+      .where(eq(services.id, fixture.serviceIds[2]!));
+
+    const expectedOrder = ['Alpha Service', 'Middle Service', 'Zeta Service'];
+
+    const first = await generateDraft(fixture, {
+      clientDraftId: crypto.randomUUID(),
+      serviceIds: [fixture.serviceIds[2], fixture.serviceIds[0], fixture.serviceIds[1]],
+    });
+    expect(first.res.statusCode).toBe(200);
+    expect(first.res.json().status).toBe('generated');
+    expect(first.prompt!.payload.selected_services).toEqual(expectedOrder);
+
+    const second = await generateDraft(fixture, {
+      clientDraftId: crypto.randomUUID(),
+      serviceIds: [fixture.serviceIds[1], fixture.serviceIds[2], fixture.serviceIds[0]],
+    });
+    expect(second.res.statusCode).toBe(200);
+    expect(second.res.json().status).toBe('generated');
+    expect(second.prompt!.payload.selected_services).toEqual(expectedOrder);
   });
 });

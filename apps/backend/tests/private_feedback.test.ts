@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { createTestApp, seedTenantWithAdminAccess } from './setup.js';
+import { sql } from 'drizzle-orm';
 import { FastifyInstance } from 'fastify';
 import {
   ErrorCodes,
@@ -192,6 +193,60 @@ describe('Private Customer Feedback & Inbox Integration Tests', () => {
     // Verify session marked submitted
     const [sess] = await db.select().from(ephemeralSessions);
     expect(sess.feedbackSubmittedAt).not.toBeNull();
+  });
+
+  it('3b. should insert selected-service snapshots in displayOrder then name order', async () => {
+    const { tenantId, locationId, campaign, ownerCookie } = await setupCampaignWithServices();
+
+    const createService = async (name: string, displayOrder: number) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/v1/admin/tenants/${tenantId}/locations/${locationId}/services`,
+        headers: { origin: 'http://localhost' },
+        cookies: { [AuthConstants.COOKIE_NAME]: ownerCookie },
+        payload: { name, displayOrder },
+      });
+      expect(res.statusCode).toBe(201);
+      return res.json().id as string;
+    };
+
+    // Zulu sorts first by displayOrder. Alpha and Bravo tie on displayOrder and
+    // sort by name (no third tie-breaker is added or asserted).
+    const zuluId = await createService('Zulu Detailing', 1);
+    const alphaId = await createService('Alpha Detailing', 2);
+    const bravoId = await createService('Bravo Detailing', 2);
+    const sessionToken = await issueCustomerSession(campaign.code);
+
+    const res = await app.inject({
+      method: 'POST',
+      url: `/api/v1/public/qr/${campaign.code}/feedback`,
+      headers: { origin: 'http://localhost:5173' },
+      cookies: { [CustomerSessionConstants.COOKIE_NAME]: sessionToken },
+      payload: {
+        rating: 5,
+        serviceIds: [bravoId, alphaId, zuluId],
+        feedbackText: 'Service snapshot ordering check.',
+        consentGiven: true,
+      },
+    });
+
+    expect(res.statusCode).toBe(201);
+    const feedbackId = res.json().feedbackId;
+
+    // ctid reflects physical insertion order for freshly inserted rows in this test DB.
+    const inserted = await db.execute(sql`
+      SELECT service_id, service_name_snapshot
+      FROM private_feedback_services
+      WHERE feedback_id = ${feedbackId}
+      ORDER BY ctid
+    `);
+    const rows = inserted.rows ?? inserted;
+    expect(rows.map((row: any) => row.service_id)).toEqual([zuluId, alphaId, bravoId]);
+    expect(rows.map((row: any) => row.service_name_snapshot)).toEqual([
+      'Zulu Detailing',
+      'Alpha Detailing',
+      'Bravo Detailing',
+    ]);
   });
 
   it('4. should prevent replay attack (submitting twice on same session returns 409)', async () => {

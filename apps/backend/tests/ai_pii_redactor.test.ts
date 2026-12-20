@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { PiiRedactor, normalizeIndicNumerals } from '../src/ai/pii_redactor';
+import { hasSubstantiveFeedbackContent } from '../src/ai/substantive_feedback';
 
 describe('PiiRedactor Unit Tests', () => {
   describe('Numeral Normalization', () => {
@@ -124,6 +125,27 @@ describe('PiiRedactor Unit Tests', () => {
       expect(res.sanitizedText).toBe('Contact: [PHONE].');
       expect(res.counts.phones).toBe(1);
       expect(res.counts.ids).toBe(0);
+    });
+
+    it('leaves placeholder-only redacted output non-substantive while preserving text with PII', () => {
+      for (const rawPii of [
+        'a@b.com',
+        '+919876543210',
+        '9876543210',
+        '4111 2222 3333 4444',
+        '1234 5678 9012',
+      ]) {
+        const redacted = PiiRedactor.redact(rawPii);
+        expect(redacted.hasRedactions).toBe(true);
+        expect(hasSubstantiveFeedbackContent(redacted.sanitizedText)).toBe(false);
+      }
+
+      const withText = PiiRedactor.redact(
+        'The food was fresh and the service was warm. Reach me at a@b.com or +919876543210.'
+      );
+      expect(withText.sanitizedText).toContain('[EMAIL]');
+      expect(withText.sanitizedText).toContain('[PHONE]');
+      expect(hasSubstantiveFeedbackContent(withText.sanitizedText)).toBe(true);
     });
   });
 });
