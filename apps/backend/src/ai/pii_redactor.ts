@@ -17,6 +17,22 @@ export function normalizeIndicNumerals(text: string): string {
     .replace(/[\u0AE6-\u0AEF]/g, (d) => String.fromCharCode(d.charCodeAt(0) - 0x0AE6 + 48));
 }
 
+export const PII_REDACTION_PLACEHOLDERS = {
+  email: '[EMAIL]',
+  card: '[CARD_REDACTED]',
+  phone: '[PHONE]',
+  id: '[ID_REDACTED]',
+} as const;
+
+function escapeForRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export const PII_REDACTION_PLACEHOLDER_REGEX = new RegExp(
+  Object.values(PII_REDACTION_PLACEHOLDERS).map(escapeForRegex).join('|'),
+  'gi'
+);
+
 export interface RedactionResult {
   sanitizedText: string;
   hasRedactions: boolean;
@@ -63,35 +79,35 @@ export class PiiRedactor {
     text = text.replace(this.EMAIL_REGEX, () => {
       hasRedactions = true;
       counts.emails++;
-      return '[EMAIL]';
+      return PII_REDACTION_PLACEHOLDERS.email;
     });
 
     // Step 2: Payment Cards
     text = text.replace(this.CARD_REGEX, () => {
       hasRedactions = true;
       counts.cards++;
-      return '[CARD_REDACTED]';
+      return PII_REDACTION_PLACEHOLDERS.card;
     });
 
     // Step 3: International Phone Numbers with '+' (Must run before 12-digit ID check)
     text = text.replace(this.INTL_PHONE_REGEX, () => {
       hasRedactions = true;
       counts.phones++;
-      return '[PHONE]';
+      return PII_REDACTION_PLACEHOLDERS.phone;
     });
 
     // Step 4: 12-digit Aadhaar-like IDs
     text = text.replace(this.ID_REGEX, () => {
       hasRedactions = true;
       counts.ids++;
-      return '[ID_REDACTED]';
+      return PII_REDACTION_PLACEHOLDERS.id;
     });
 
     // Step 5: Domestic Phone numbers
     text = text.replace(this.DOMESTIC_PHONE_REGEX, () => {
       hasRedactions = true;
       counts.phones++;
-      return '[PHONE]';
+      return PII_REDACTION_PLACEHOLDERS.phone;
     });
 
     return {

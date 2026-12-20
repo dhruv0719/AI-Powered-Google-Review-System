@@ -1,4 +1,5 @@
 import { AiAssistantConstants } from './types.js';
+import { hasSubstantiveFeedbackContent } from './substantive_feedback.js';
 
 export type InstructionSanitizationCategory =
   | 'UNCHANGED'
@@ -90,11 +91,11 @@ export class DeterministicInstructionSanitizer {
   public static sanitize(input: string, _languageHint?: string): SanitizerResult {
     const normalized = input.normalize('NFC').trim();
 
-    if (normalized.length === 0) {
+    if (!hasSubstantiveFeedbackContent(normalized)) {
       return {
-        category: 'UNCHANGED',
-        acceptedExperienceText: '',
-        reasonCode: null,
+        category: 'INSUFFICIENT_CONTEXT',
+        acceptedExperienceText: null,
+        reasonCode: 'NON_SUBSTANTIVE_INPUT',
       };
     }
 

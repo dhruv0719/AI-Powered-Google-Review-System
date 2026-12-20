@@ -1,4 +1,5 @@
 import { AiAssistantConstants, InputValidationResult } from './types.js';
+import { hasSubstantiveFeedbackContent } from './substantive_feedback.js';
 
 export class MeaningfulInputValidator {
   // Singleton grapheme segmenter for user-perceived cluster counting
@@ -35,11 +36,11 @@ export class MeaningfulInputValidator {
    */
   public static validate(rawInput: string, languageHint?: string): InputValidationResult {
     const normalized = rawInput.normalize('NFC').trim();
-    if (normalized.length === 0) {
+    if (!hasSubstantiveFeedbackContent(normalized)) {
       return {
-        isValid: true,
-        graphemeCount: 0,
-        wordCount: 0,
+        isValid: false,
+        reasonCode: 'NON_SUBSTANTIVE_INPUT',
+        message: 'Feedback must contain substantive customer-written text',
       };
     }
 
