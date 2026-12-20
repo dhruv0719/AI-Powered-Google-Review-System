@@ -4,6 +4,7 @@ import fastifyCors from '@fastify/cors';
 import fastifyHelmet from '@fastify/helmet';
 import fastifyRateLimit from '@fastify/rate-limit';
 import { getEnv } from './config/env.js';
+import { safeErrorSerializer, toSafeErrorFields } from './utils/safe_logging.js';
 import authPlugin from './plugins/auth.js';
 import { authRoutes } from './routes/auth.routes.js';
 import { adminRoutes } from './routes/admin.routes.js';
@@ -129,6 +130,11 @@ export interface BuildServerOptions {
     authRegisterMax?: number;
   };
   aiOrchestrator?: AiOrchestrator;
+  /** Optional logger stream/level override used by tests to capture structured logs. */
+  logger?: {
+    level?: string;
+    stream?: { write(msg: string): void };
+  };
 }
 
 export function buildServer(options?: BuildServerOptions): FastifyInstance {
@@ -140,7 +146,16 @@ export function buildServer(options?: BuildServerOptions): FastifyInstance {
     trustProxy: trustedProxies.length > 0 ? trustedProxies : ['127.0.0.1', '::1'],
     bodyLimit: 65536, // 64 KB global default request body limit
     logger: {
-      level: env.NODE_ENV === 'test' ? 'silent' : 'info',
+      level: options?.logger?.level ?? (env.NODE_ENV === 'test' ? 'silent' : 'info'),
+      ...(options?.logger?.stream ? { stream: options.logger.stream } : {}),
+      // Defense in depth: any accidental logging of { err } / { error } emits only bounded
+      // safe metadata and never serializes raw payloads, messages, or stacks.
+      // Cast: Fastify's type requires Pino's full err serializer shape (type/message/stack),
+      // but runtime accepts any serializer function returning a JSON-serializable object.
+      serializers: {
+        err: safeErrorSerializer,
+        error: safeErrorSerializer,
+      } as any,
       redact: {
         paths: [
           'req.body.password',
@@ -162,6 +177,13 @@ export function buildServer(options?: BuildServerOptions): FastifyInstance {
           'req.headers.x-proxy-secret',
           'headers["x-proxy-secret"]',
           'headers.x-proxy-secret',
+          'rawPayload',
+          '*.rawPayload',
+          '*.rawPayload.*',
+          '*.*.rawPayload',
+          '*.*.*.rawPayload',
+          'err.rawPayload',
+          'error.rawPayload',
         ],
         censor: '[REDACTED]',
       },
@@ -308,7 +330,16 @@ export function buildServer(options?: BuildServerOptions): FastifyInstance {
         timestamp: new Date().toISOString(),
       });
     } catch (err) {
-      _request.log.error(err, 'Readiness check failed');
+      _request.log.error(
+        {
+          requestId: _request.id,
+          ...toSafeErrorFields(err, {
+            fallbackErrorCode: 'DATABASE_UNAVAILABLE',
+            fallbackReasonCode: 'READINESS_CHECK_FAILED',
+          }),
+        },
+        'Readiness check failed'
+      );
       return reply.status(503).send({
         status: 'not_ready',
         database: 'disconnected',
@@ -339,9 +370,18 @@ export function buildServer(options?: BuildServerOptions): FastifyInstance {
 
   // Centralized Error Handler
   fastify.setErrorHandler((error: FastifyError, request: FastifyRequest, reply: FastifyReply) => {
-    request.log.error(error);
-
     const statusCode = error.statusCode || (reply.statusCode >= 400 && reply.statusCode < 500 ? reply.statusCode : 500);
+
+    request.log.error(
+      {
+        requestId: request.id,
+        ...toSafeErrorFields(error, {
+          fallbackErrorCode: statusCode >= 500 ? ErrorCodes.INTERNAL_ERROR : ErrorCodes.VALIDATION_ERROR,
+          fallbackReasonCode: statusCode >= 500 ? 'UNEXPECTED_ERROR' : 'REQUEST_ERROR',
+        }),
+      },
+      'Request failed'
+    );
 
     // If rate limit error (429)
     if (statusCode === 429) {

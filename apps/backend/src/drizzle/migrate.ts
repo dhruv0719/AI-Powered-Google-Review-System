@@ -6,6 +6,7 @@ import { fileURLToPath } from 'url';
 import postgres from 'postgres';
 import { createDatabase, getPGliteClient } from '../db/index.js';
 import { getEnv } from '../config/env.js';
+import { toSafeErrorFields } from '../utils/safe_logging.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,7 +65,13 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       process.exit(0);
     })
     .catch((err) => {
-      console.error('Migration failed:', err);
+      console.error(
+        'Migration failed:',
+        toSafeErrorFields(err, {
+          fallbackErrorCode: 'MIGRATION_FAILED',
+          fallbackReasonCode: 'MIGRATION_FAILED',
+        })
+      );
       process.exit(1);
     });
 }

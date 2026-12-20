@@ -21,6 +21,7 @@ import {
   sanitizeBrandColor,
 } from '@review-system/shared';
 import { generateSessionToken, hashSessionToken, computePayloadFingerprint } from '../utils/crypto.js';
+import { toSafeErrorFields } from '../utils/safe_logging.js';
 import { validatePublicOrigin } from '../utils/csrf.js';
 import { getEnv } from '../config/env.js';
 import { AiOrchestrator } from '../ai/ai_orchestrator.js';
@@ -675,7 +676,8 @@ export const publicRoutes: FastifyPluginAsync<PublicRoutesOptions> = async (
                 eq(services.isActive, true),
                 inArray(services.id, uniqueServiceIds)
               )
-            );
+            )
+            .orderBy(services.displayOrder, services.name);
 
           if (dbServices.length !== uniqueServiceIds.length) {
             return {
@@ -876,7 +878,16 @@ export const publicRoutes: FastifyPluginAsync<PublicRoutesOptions> = async (
     }
 
     if (err instanceof OutputGuardrailError) {
-      request.log.warn({ reasonCode: err.reasonCode }, 'Output guardrail rejected AI draft');
+      request.log.warn(
+        {
+          requestId: request.id,
+          ...toSafeErrorFields(err, {
+            fallbackErrorCode: ErrorCodes.OUTPUT_GUARDRAIL_FAILED,
+            fallbackReasonCode: 'OUTPUT_GUARDRAIL_REJECTED',
+          }),
+        },
+        'Output guardrail rejected AI draft'
+      );
       const message =
         err.reasonCode === 'RESTRICTED_CLAIM_DETECTED'
           ? 'This draft includes a claim the business has restricted. Please adjust your feedback or write your review directly.'
@@ -893,7 +904,16 @@ export const publicRoutes: FastifyPluginAsync<PublicRoutesOptions> = async (
       err instanceof AiProviderTimeoutError ||
       (err instanceof Error && err.name === 'AbortError')
     ) {
-      request.log.warn({ err }, 'AI provider timed out');
+      request.log.warn(
+        {
+          requestId: request.id,
+          ...toSafeErrorFields(err, {
+            fallbackErrorCode: 'AI_PROVIDER_TIMEOUT',
+            fallbackReasonCode: 'PROVIDER_TIMEOUT',
+          }),
+        },
+        'AI provider timed out'
+      );
       return reply.status(504).send({
         error: {
           code: ErrorCodes.AI_PROVIDER_UNAVAILABLE,
@@ -903,7 +923,16 @@ export const publicRoutes: FastifyPluginAsync<PublicRoutesOptions> = async (
     }
 
     if (err instanceof AiProviderUnavailableError) {
-      request.log.warn({ err, retryAfter: err.retryAfterSeconds }, 'AI provider unavailable');
+      request.log.warn(
+        {
+          requestId: request.id,
+          ...toSafeErrorFields(err, {
+            fallbackErrorCode: 'AI_PROVIDER_UNAVAILABLE',
+            fallbackReasonCode: 'PROVIDER_UNAVAILABLE',
+          }),
+        },
+        'AI provider unavailable'
+      );
       if (err.retryAfterSeconds) {
         reply.header('Retry-After', String(err.retryAfterSeconds));
       }
@@ -915,8 +944,18 @@ export const publicRoutes: FastifyPluginAsync<PublicRoutesOptions> = async (
       });
     }
 
-    // Unexpected internal errors: log detailed error, but never expose stack trace or DB details to client
-    request.log.error(err);
+    // Unexpected internal errors (including malformed provider output and DB failures):
+    // log only structured safe metadata; never log full error objects or expose internals.
+    request.log.error(
+      {
+        requestId: request.id,
+        ...toSafeErrorFields(err, {
+          fallbackErrorCode: ErrorCodes.INTERNAL_ERROR,
+          fallbackReasonCode: 'UNEXPECTED_ERROR',
+        }),
+      },
+      'AI draft generation failed unexpectedly'
+    );
     return reply.status(500).send({
       error: {
         code: ErrorCodes.INTERNAL_ERROR,

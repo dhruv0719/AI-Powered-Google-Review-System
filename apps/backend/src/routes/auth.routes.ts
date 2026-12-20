@@ -9,6 +9,7 @@ import {
   hashSessionToken,
 } from '../utils/crypto.js';
 import { recordAdminAuditLog } from '../utils/audit.js';
+import { toSafeErrorFields } from '../utils/safe_logging.js';
 import { verifyAuthenticatedOrigin } from '../utils/csrf.js';
 import {
   LoginSchema,
@@ -269,7 +270,18 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (
           targetEntityId: foundUser?.id ?? null,
           metadata: { reason: foundUser ? 'invalid_password' : 'unknown_email' },
           ipAddress: request.clientIp ?? request.ip ?? null,
-        }).catch((err) => request.log.error(err, 'Failed to write login failure audit log'));
+        }).catch((err) =>
+          request.log.error(
+            {
+              requestId: request.id,
+              ...toSafeErrorFields(err, {
+                fallbackErrorCode: 'AUDIT_LOG_WRITE_FAILED',
+                fallbackReasonCode: 'AUDIT_LOG_WRITE_FAILED',
+              }),
+            },
+            'Failed to write login failure audit log'
+          )
+        );
 
         return reply.status(401).send({
           error: {
@@ -291,7 +303,18 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (
             isActive: foundUser.isActive,
           },
           ipAddress: request.clientIp ?? request.ip ?? null,
-        }).catch((err) => request.log.error(err, 'Failed to write operator denial audit log'));
+        }).catch((err) =>
+          request.log.error(
+            {
+              requestId: request.id,
+              ...toSafeErrorFields(err, {
+                fallbackErrorCode: 'AUDIT_LOG_WRITE_FAILED',
+                fallbackReasonCode: 'AUDIT_LOG_WRITE_FAILED',
+              }),
+            },
+            'Failed to write operator denial audit log'
+          )
+        );
 
         return reply.status(403).send({
           error: {
@@ -375,7 +398,18 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (
         targetEntityType: 'user',
         targetEntityId: request.user!.id,
         ipAddress: request.clientIp ?? request.ip ?? null,
-      }).catch((err) => request.log.error(err, 'Failed to write logout audit log'));
+      }).catch((err) =>
+        request.log.error(
+          {
+            requestId: request.id,
+            ...toSafeErrorFields(err, {
+              fallbackErrorCode: 'AUDIT_LOG_WRITE_FAILED',
+              fallbackReasonCode: 'AUDIT_LOG_WRITE_FAILED',
+            }),
+          },
+          'Failed to write logout audit log'
+        )
+      );
 
       clearSessionCookie(reply);
       return reply.status(200).send({ status: 'logged_out' });
@@ -396,7 +430,18 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (
         targetEntityType: 'user',
         targetEntityId: request.user!.id,
         ipAddress: request.clientIp ?? request.ip ?? null,
-      }).catch((err) => request.log.error(err, 'Failed to write logout-all audit log'));
+      }).catch((err) =>
+        request.log.error(
+          {
+            requestId: request.id,
+            ...toSafeErrorFields(err, {
+              fallbackErrorCode: 'AUDIT_LOG_WRITE_FAILED',
+              fallbackReasonCode: 'AUDIT_LOG_WRITE_FAILED',
+            }),
+          },
+          'Failed to write logout-all audit log'
+        )
+      );
 
       clearSessionCookie(reply);
       return reply.status(200).send({ status: 'logged_out_all' });

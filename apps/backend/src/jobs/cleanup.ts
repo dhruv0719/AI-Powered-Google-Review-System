@@ -1,6 +1,7 @@
 import { sql, inArray } from 'drizzle-orm';
 import { ephemeralSessions, privateFeedback, privateFeedbackServices, sessions } from '../drizzle/schema.js';
 import { recoverExpiredQuotaReservations } from '../ai/session_guard.js';
+import { toSafeErrorFields } from '../utils/safe_logging.js';
 
 let startupTimer: NodeJS.Timeout | null = null;
 let cleanupIntervalTimer: NodeJS.Timeout | null = null;
@@ -149,8 +150,14 @@ export async function runCleanupNow(db: any): Promise<{
       recoveredReservations: recovery.recoveredCount,
     };
   } catch (err) {
-    // Log error without crashing process
-    console.error('[CleanupJob] Error executing scheduled cleanup:', err);
+    // Log safe metadata without crashing process or serializing raw DB/provider errors
+    console.error(
+      '[CleanupJob] Error executing scheduled cleanup:',
+      toSafeErrorFields(err, {
+        fallbackErrorCode: 'CLEANUP_FAILED',
+        fallbackReasonCode: 'CLEANUP_RUN_FAILED',
+      })
+    );
     return {
       deletedSessions: 0,
       deletedAuthSessions: 0,
@@ -192,7 +199,13 @@ export function startCleanupJob(db: any, options?: CleanupJobOptions): void {
     try {
       await runCleanupNow(db);
     } catch (err) {
-      console.error('[CleanupJob] Deferred startup run failed:', err);
+      console.error(
+        '[CleanupJob] Deferred startup run failed:',
+        toSafeErrorFields(err, {
+          fallbackErrorCode: 'CLEANUP_FAILED',
+          fallbackReasonCode: 'CLEANUP_STARTUP_RUN_FAILED',
+        })
+      );
     }
 
     // After initial deferred run completes, start 24-hour recurring interval
@@ -200,7 +213,13 @@ export function startCleanupJob(db: any, options?: CleanupJobOptions): void {
       try {
         await runCleanupNow(db);
       } catch (err) {
-        console.error('[CleanupJob] Recurring run failed:', err);
+        console.error(
+          '[CleanupJob] Recurring run failed:',
+          toSafeErrorFields(err, {
+            fallbackErrorCode: 'CLEANUP_FAILED',
+            fallbackReasonCode: 'CLEANUP_RECURRING_RUN_FAILED',
+          })
+        );
       }
     }, interval);
 

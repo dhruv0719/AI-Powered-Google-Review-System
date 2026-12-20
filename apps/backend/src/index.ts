@@ -3,6 +3,7 @@ import { getEnv } from './config/env.js';
 import { runMigrations } from './drizzle/migrate.js';
 import { getDb, closeDatabase } from './db/index.js';
 import { startCleanupJob, stopCleanupJob } from './jobs/cleanup.js';
+import { toSafeErrorFields } from './utils/safe_logging.js';
 
 let isShuttingDown = false;
 
@@ -26,7 +27,13 @@ async function handleShutdown(server: ReturnType<typeof buildServer>, signal: st
 
     process.exit(0);
   } catch (err) {
-    console.error('Error occurred during graceful shutdown:', err);
+    console.error(
+      'Error occurred during graceful shutdown:',
+      toSafeErrorFields(err, {
+        fallbackErrorCode: 'SHUTDOWN_FAILED',
+        fallbackReasonCode: 'GRACEFUL_SHUTDOWN_FAILED',
+      })
+    );
     process.exit(1);
   }
 }
@@ -54,7 +61,13 @@ async function main() {
     const address = await server.listen({ port: env.PORT, host: env.HOST });
     console.log(`Review SaaS Backend listening at ${address}`);
   } catch (err) {
-    server.log.error(err);
+    server.log.error(
+      toSafeErrorFields(err, {
+        fallbackErrorCode: 'SERVER_STARTUP_FAILED',
+        fallbackReasonCode: 'SERVER_LISTEN_FAILED',
+      }),
+      'Failed to start server'
+    );
     process.exit(1);
   }
 }
