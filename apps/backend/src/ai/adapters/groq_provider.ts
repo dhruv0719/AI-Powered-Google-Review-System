@@ -8,6 +8,7 @@ import {
   MAX_PROMPT_CHAR_LENGTH,
 } from '../types.js';
 import { parseProviderResponse } from './response_parser.js';
+import { PromptEngine } from '../prompt_engine.js';
 
 export interface GroqAiProviderOptions {
   apiKey: string;
@@ -43,11 +44,12 @@ export class GroqAiProvider implements AiProvider {
       throw new DOMException('This operation was aborted', 'AbortError');
     }
 
-    // 1.5. Bound prompt message length defensively to protect token consumption
-    const totalChars = options.promptMessages.reduce((sum, msg) => sum + msg.content.length, 0);
-    if (totalChars > MAX_PROMPT_CHAR_LENGTH) {
+    // 1.5. Bound the final prompt message length defensively using the same final
+    // serialized-message measurement as the orchestrator (includes embedded JSON escaping).
+    if (!PromptEngine.isPromptSizeWithinLimit(options.promptMessages)) {
       throw new AiPromptTooLargeError(
-        `Total prompt character length exceeds maximum safety ceiling (${MAX_PROMPT_CHAR_LENGTH})`
+        `Total prompt character length exceeds maximum safety ceiling (${MAX_PROMPT_CHAR_LENGTH})`,
+        { providerName: this.providerName, reasonCode: 'PROMPT_TOO_LARGE' }
       );
     }
 
@@ -109,7 +111,10 @@ export class GroqAiProvider implements AiProvider {
         throw err;
       }
       // Network failure or connection refused
-      throw new AiProviderUnavailableError('Failed to connect to Groq API');
+      throw new AiProviderUnavailableError('Failed to connect to Groq API', undefined, {
+        providerName: this.providerName,
+        reasonCode: 'NETWORK_ERROR',
+      });
     }
 
     // 4. Handle HTTP error status codes (never leaking authorization token)
@@ -119,19 +124,33 @@ export class GroqAiProvider implements AiProvider {
         const seconds = retryHeader ? parseInt(retryHeader, 10) : 60;
         throw new AiProviderUnavailableError(
           'Groq API rate limit exceeded',
-          !isNaN(seconds) ? seconds : 60
+          !isNaN(seconds) ? seconds : 60,
+          { providerName: this.providerName, reasonCode: 'RATE_LIMITED' }
         );
       }
       if (response.status === 401 || response.status === 403) {
-        throw new AiProviderUnavailableError('Groq authentication failed');
+        throw new AiProviderUnavailableError('Groq authentication failed', undefined, {
+          providerName: this.providerName,
+          reasonCode: 'AUTH_FAILED',
+        });
       }
       if (response.status >= 500) {
-        throw new AiProviderUnavailableError('Groq upstream service unavailable');
+        throw new AiProviderUnavailableError('Groq upstream service unavailable', undefined, {
+          providerName: this.providerName,
+          reasonCode: 'UPSTREAM_5XX',
+        });
       }
       if (response.status === 400) {
-        throw new AiMalformedResponseError(`Groq API request invalid (HTTP 400)`);
+        throw new AiMalformedResponseError(`Groq API request invalid (HTTP 400)`, {
+          providerName: this.providerName,
+          reasonCode: 'PROVIDER_HTTP_400',
+        });
       }
-      throw new AiProviderUnavailableError(`Groq API returned HTTP error ${response.status}`);
+      throw new AiProviderUnavailableError(
+        `Groq API returned HTTP error ${response.status}`,
+        undefined,
+        { providerName: this.providerName, reasonCode: 'PROVIDER_HTTP_ERROR' }
+      );
     }
 
     // 5. Parse response JSON
@@ -139,16 +158,25 @@ export class GroqAiProvider implements AiProvider {
     try {
       responseJson = await response.json();
     } catch {
-      throw new AiMalformedResponseError('Groq returned invalid HTTP JSON response');
+      throw new AiMalformedResponseError('Groq returned invalid HTTP JSON response', {
+        providerName: this.providerName,
+        reasonCode: 'INVALID_HTTP_JSON',
+      });
     }
 
     if (!responseJson || typeof responseJson !== 'object') {
-      throw new AiMalformedResponseError('Groq returned non-object response');
+      throw new AiMalformedResponseError('Groq returned non-object response', {
+        providerName: this.providerName,
+        reasonCode: 'NON_OBJECT_RESPONSE',
+      });
     }
 
     const firstChoice = responseJson.choices?.[0];
     if (!firstChoice || typeof firstChoice !== 'object') {
-      throw new AiMalformedResponseError('Groq response missing choices[0]');
+      throw new AiMalformedResponseError('Groq response missing choices[0]', {
+        providerName: this.providerName,
+        reasonCode: 'MISSING_CHOICE',
+      });
     }
 
     // Check for provider refusal
@@ -162,7 +190,10 @@ export class GroqAiProvider implements AiProvider {
 
     const rawContent = firstChoice.message?.content;
     if (typeof rawContent !== 'string' || rawContent.trim().length === 0) {
-      throw new AiMalformedResponseError('Groq response missing message content');
+      throw new AiMalformedResponseError('Groq response missing message content', {
+        providerName: this.providerName,
+        reasonCode: 'MISSING_CONTENT',
+      });
     }
 
     // 6. Parse structured JSON content
@@ -170,7 +201,11 @@ export class GroqAiProvider implements AiProvider {
     try {
       parsedContent = JSON.parse(rawContent);
     } catch {
-      throw new AiMalformedResponseError('Groq message content is not valid JSON', rawContent);
+      // Do not attach rawContent to the error; it may contain customer PII.
+      throw new AiMalformedResponseError('Groq message content is not valid JSON', {
+        providerName: this.providerName,
+        reasonCode: 'INVALID_JSON_CONTENT',
+      });
     }
 
     // 7. Parse token usage if available
@@ -191,7 +226,9 @@ export class GroqAiProvider implements AiProvider {
     }
 
     // 8. Validate and format through standard response_parser
-    const result = parseProviderResponse(parsedContent, responseJson.model || this.model);
+    const result = parseProviderResponse(parsedContent, responseJson.model || this.model, {
+      providerName: this.providerName,
+    });
     if (tokenUsage) {
       result.tokenUsage = tokenUsage;
     }

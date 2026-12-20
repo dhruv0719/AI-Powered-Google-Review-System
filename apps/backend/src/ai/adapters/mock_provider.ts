@@ -47,14 +47,23 @@ export class MockAiProvider implements AiProvider {
     // 2. Mode simulation
     switch (this.mode) {
       case 'TIMEOUT':
-        throw new AiProviderTimeoutError('Simulated provider timeout');
+        throw new AiProviderTimeoutError('Simulated provider timeout', {
+          providerName: this.providerName,
+          reasonCode: 'SIMULATED_TIMEOUT',
+        });
 
       case 'PROVIDER_5XX':
-        throw new AiProviderUnavailableError('Simulated provider 503 unavailable');
+        throw new AiProviderUnavailableError(
+          'Simulated provider 503 unavailable',
+          undefined,
+          { providerName: this.providerName, reasonCode: 'SIMULATED_5XX' }
+        );
 
       case 'MALFORMED_OUTPUT': {
         // Simulates provider returning an invalid structure
-        return parseProviderResponse({ status: 'generated', draft: '' }, 'mock-v1');
+        return parseProviderResponse({ status: 'generated', draft: '' }, 'mock-v1', {
+          providerName: this.providerName,
+        });
       }
 
       case 'INSUFFICIENT_CONTEXT':
@@ -165,7 +174,8 @@ export class MockAiProvider implements AiProvider {
               totalTokens: 45,
             },
           },
-          'mock-v1'
+          'mock-v1',
+          { providerName: this.providerName }
         );
       }
     }
