@@ -32,7 +32,7 @@
 | Business configuration | Business-confidential | Restrict to authorized owner; public endpoint returns approved subset only. |
 | Google review URL | Public business configuration | Validate and protect against unsafe URL handling. |
 | Service/category catalogue | Public business configuration | Validate owner edits; serve active entries only. |
-| Optional customer feedback | Customer content | Transient processing only by default; redact from logs/traces; disclose AI processing. |
+| Customer-written feedback (required for AI drafting; optional for the overall flow) | Customer content | Transient processing only by default; redact from logs/traces; disclose AI processing. |
 | Generated draft | Customer content | Transient processing only by default; do not persist by default. |
 | Aggregate usage metrics | Operational/business data | Store only necessary aggregates; define access and retention. |
 | IP/session/rate-limit signals | Potentially identifying metadata | Minimize, protect, restrict purpose, and expire. |
@@ -108,7 +108,7 @@ Do not submit real customer feedback until the provider review and customer-faci
 - Store only business configuration and necessary operational metadata.
 - Avoid persistent per-customer tracking. Any short-lived anti-abuse identifier must have a documented purpose, limited lifetime, and restricted access.
 - Define a retention period for aggregate analytics, security logs, and account data.
-- Provide a clear privacy notice describing that optional feedback is sent to an AI service to produce a draft and explaining applicable data handling.
+- Provide a clear privacy notice describing that customer-written feedback supplied for AI drafting is sent to an AI service to produce a draft and explaining applicable data handling.
 - Ensure deletion/deactivation behavior is defined for business accounts and their configuration.
 - Do not promise complete deletion from all parties unless provider and infrastructure behavior has been verified.
 

@@ -15,7 +15,7 @@
 
 ## 1. AI's responsibility
 
-The AI component has one responsibility: transform validated customer-selected information into one concise, editable draft while preserving the meaning and sentiment of the input.
+The AI component has one responsibility: transform validated substantive customer-written feedback (with the customer-selected rating and service/category context) into one concise, editable draft while preserving the meaning and sentiment of the feedback.
 
 The AI must not:
 - Decide or recommend the customer's rating.
@@ -35,14 +35,14 @@ The AI must not:
 | `selected_categories` | Array of category IDs | Non-empty; each ID must belong to the resolved business and be active | Customer selection validated against server-side catalogue |
 | `rating` | Integer | Exactly 1, 2, 3, 4, or 5 | Customer selection |
 
-### Optional inputs
+### Feedback and language inputs
 
 | Field | Type | Validation | Source of truth |
 |---|---|---|---|
-| `feedback` | String | Trimmed; maximum length configurable; treated as untrusted data | Customer input |
+| `feedback` | String | Optional for the overall flow, but required for AI generation. Must contain substantive content: after NFC normalization and ignoring invisible formatting controls and PII-redaction placeholders, at least one Unicode letter or number is required. Missing/empty/whitespace-only/invisible-only/punctuation/symbol/emoji-only/PII-only/placeholder-only feedback returns `insufficient_context` with `draft: null` and no provider, quota, lease, budget, or draft consumption. Meaningful short feedback (for example "Great!", "Good food", short Gujarati/Hindi) is accepted; no blanket 10-character minimum. Trimmed, maximum length configurable (500 graphemes with a 2,000 UTF-16-code-unit transport cap in the current runtime); treated as untrusted data | Customer input |
 | `language` | Language code | Must be one of the explicitly supported languages | Customer selection or approved product default |
 
-The browser must not supply trusted business identity, category labels, prompt instructions, or provider configuration. The backend resolves business context and canonical category labels.
+The browser must not supply trusted business identity, category labels, prompt instructions, or provider configuration. The backend resolves business context and canonical category labels. `feedback` remains optional for the overall customer flow and direct Google-writing path, but AI draft generation requires substantive customer-written feedback as specified below.
 
 ### Business-specific context (implemented)
 
@@ -65,31 +65,32 @@ Before calling the model, the backend should:
 1. Resolve the business public identifier to an active business record.
 2. Resolve every selected category ID against that business's active category list.
 3. Validate rating as an integer in the inclusive range 1–5.
-4. Trim optional feedback and normalize basic whitespace.
-5. Enforce the configured feedback length limit without silently removing meaning.
-6. Validate language against the supported-language list.
-7. Exclude customer identifiers, cookies, IP addresses, account tokens, and unrelated business-owner data from the model input.
-8. Apply server-side rate and cost controls.
+4. Trim feedback and normalize basic whitespace.
+5. Reject missing or effectively empty feedback—including empty, whitespace-only, invisible-only, punctuation/symbol/emoji-only, sanitization-emptied, and PII-only/placeholder-only input—with `insufficient_context` before any provider call, quota/lease/budget reservation, or draft persistence. Substantive validation NFC-normalizes a check-only copy, ignores invisible formatting controls (`\p{Cf}`) and PII-redaction placeholders, preserves combining marks and short meaningful text, and requires at least one Unicode letter or number; no blanket 10-character minimum is applied.
+6. Enforce the configured feedback length limit without silently removing meaning.
+7. Validate language against the supported-language list.
+8. Exclude customer identifiers, cookies, IP addresses, account tokens, and unrelated business-owner data from the model input.
+9. Apply server-side rate and cost controls.
 
 ## 4. Generation modes
 
-### Mode A — structured inputs only
+### Mode A — structured inputs only (insufficient context)
 
 Inputs: selected category/categories and customer-selected rating; no written feedback.
 
-Expected behavior:
-- Use only the information those selections establish.
-- Do not add details about service quality, staff, speed, price, cleanliness, installation outcome, product durability, or other attributes.
-- Keep output minimal. Do not make a specific claim about an event or outcome unless that fact is directly entailed by the selected data.
-- If a useful, truthful draft cannot be produced, return `insufficient_context` and offer the non-AI Google-writing path.
+Enforced behavior:
+- Do not generate review text from the rating and selected category/service selections alone.
+- Return `insufficient_context` with `draft: null` and offer the non-AI Google-writing path.
+- Missing, empty, whitespace-only, invisible-only, punctuation/symbol/emoji-only, sanitization-emptied, or PII-only/placeholder-only feedback follows this path without a provider call or quota, lease, budget, or draft consumption; only `insufficient_context` analytics increments.
 
-**Policy note:** This mode is the core low-friction concept but also the most important unresolved Google-policy risk. A rating and category may not provide enough customer-authored content for a genuine first-person review, and the category prompt may be interpreted as a request for specific content. Do not ship this mode to real Google review solicitation until the policy gate is resolved.
+**Policy note:** This mode is rejected at runtime and must not be enabled for real Google-review solicitation until the policy gate is resolved.
 
-### Mode B — optional written feedback supplied
+### Mode B — substantive customer-written feedback supplied
 
 Inputs: category/categories, rating, and customer-written feedback.
 
 Expected behavior:
+- The supplied feedback must pass the substantive-content check; meaningful short feedback (for example "Great!", "Good food", or short Gujarati/Hindi) is accepted. Meaningful text containing PII is accepted and redacted before provider transmission; PII-only or placeholder-only text follows Mode A.
 - Preserve the customer's actual meaning.
 - Correct spelling/grammar and improve readability.
 - Use the selected category only as context, not as permission to invent additional details.
@@ -127,7 +128,7 @@ The final provider-specific system/developer prompt should include the following
 You are a constrained writing assistant for a customer-controlled feedback draft.
 
 Use only the customer-provided rating, customer-selected service/category labels,
-and optional customer feedback. Do not invent facts, events, staff behavior, price,
+and the supplied substantive customer feedback. Do not invent facts, events, staff behavior, price,
 speed, quality, outcomes, or details that are not present in the supplied information.
 
 Preserve the customer's sentiment. Never turn negative or mixed feedback into praise.
@@ -198,15 +199,15 @@ Automated checks are imperfect. Testing must include human review of a represent
 
 Build a versioned test set with examples across:
 - Ratings 1, 2, 3, 4, and 5.
-- Structured inputs only.
-- Short feedback (2–3 words).
+- Structured inputs only and other effectively empty feedback classes (invisible-only, punctuation/symbol/emoji-only, PII-only/placeholder-only).
+- Short feedback (2–3 words, including short English, Gujarati, and Hindi) that must remain accepted.
 - Full-sentence feedback.
 - Positive, neutral, mixed, and negative feedback.
 - Contradiction between selected rating and written feedback.
 - Typographical errors, slang, multilingual/mixed-language input once supported.
 - Prompt-injection attempts.
 - Attempts to solicit false claims, staff names, discounts, or ranking keywords.
-- Very long input and empty/whitespace-only input.
+- Very long input and effectively empty input (empty, whitespace-only, invisible-only, punctuation/symbol-only, PII-only/placeholder-only).
 
 Use synthetic or consented test data. Do not use real customer review text without a documented legal basis and appropriate notice/consent.
 
@@ -233,7 +234,7 @@ Numeric thresholds must be set after the first evaluation baseline. Critical req
 2. Supported languages and quality evaluation per language.
 3. Exact draft length and input length limits.
 4. Regeneration cap and cooldown.
-5. Whether structured-input-only drafts may be used in a live Google-review workflow after policy assessment.
+5. Under the pending Google-policy assessment, whether AI-assisted drafting from substantive customer-written feedback may launch publicly; structured-input-only and effectively empty requests are always rejected with `insufficient_context`.
 6. Whether any moderation/classification model is needed beyond deterministic validation and the primary model.
 7. Provider retention and data-processing configuration.
 8. Cost per successful draft and acceptable latency targets.

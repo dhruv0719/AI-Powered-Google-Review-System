@@ -19,7 +19,7 @@
 | BR-001 | A customer must independently decide whether to use the review-assistance flow. |
 | BR-002 | A customer must independently select their rating. The application must not preselect or recommend a rating. |
 | BR-003 | A customer may select only service/category options that accurately match their own experience. |
-| BR-004 | Written feedback is optional. The product must not force a long-form response. |
+| BR-004 | Written feedback is optional for using the review flow or the direct Google-writing path, but AI draft generation requires genuine customer-written feedback; the product must not force a long-form response. |
 | BR-005 | The customer must be able to inspect, edit, reject, or abandon an AI draft. |
 | BR-006 | The customer, not the business owner or application, controls the final Google rating, text, and submission. |
 | BR-007 | The application must never represent a draft, copy action, or Google-link click as a published review. |
@@ -52,8 +52,8 @@
 |---|---|
 | BR-030 | AI is a writing assistant, not an experience simulator. |
 | BR-031 | AI may improve grammar, clarity, and readability but must not invent factual claims. |
-| BR-032 | Optional customer feedback is the strongest source of specific factual details; the system must preserve its meaning. |
-| BR-033 | For structured-input-only requests, output must be limited to what the selected category and rating actually establish. If that is insufficient for a meaningful draft, the system must use a fallback. |
+| BR-032 | Customer-written feedback (required for AI drafting and optional for the overall flow) is the strongest source of specific factual details; the system must preserve its meaning. |
+| BR-033 | For structured-input-only requests (no genuine written feedback), the system must return the insufficient-context fallback and must not generate a draft from the selected category and rating alone. Effectively empty feedback—empty, whitespace-only, invisible-only, punctuation/symbol/emoji-only, sanitization-emptied, or PII-only/placeholder-only—is not genuine written feedback; meaningful short feedback in English, Gujarati, Hindi, or other supported scripts must remain accepted. |
 | BR-034 | AI must not introduce the name of an employee, a specific product model, duration, price, warranty, technical result, or other detail unless supplied by the customer or explicitly confirmed by the customer. |
 | BR-035 | The system must not generate multiple reviews in a single response. One current draft is returned per generation request. |
 | BR-036 | Regeneration uses the same current inputs unless the customer changes those inputs. |
@@ -119,12 +119,12 @@ Official references checked on 15 November 2026:
 
 ### Product-specific unresolved risk
 
-The intended experience asks a customer to select a service/category and a rating, then uses AI to draft first-person review wording—even when the customer supplies no written feedback. Customer control and genuine experience are important safeguards, but they do not by themselves prove that this workflow is acceptable under Google's rule against merchants requesting specific review content. The category-selection step and AI authorship need careful policy interpretation.
+The intended experience asks a customer to select a service/category and a rating, then may use AI to draft first-person review wording from the customer's own written feedback. AI drafting is not available from structured selections alone. Customer control and genuine experience are important safeguards, but they do not by themselves prove that this workflow is acceptable under Google's rule against merchants requesting specific review content. The category/service-selection step and AI authorship need careful policy interpretation.
 
 ### Required gate before public Google-review pilot
 
 - [ ] Review the latest official Google policies immediately before launch.
-- [ ] Obtain an informed policy/legal assessment of the structured-input-to-first-person-draft flow.
+- [ ] Obtain an informed policy/legal assessment of the AI-assisted review-drafting workflow (only after genuine customer-written feedback).
 - [ ] Confirm the business invitation is neutral, optional, and does not pressure customers on premises.
 - [ ] Confirm the interface does not direct customers to provide particular words or a particular rating.
 - [ ] Confirm all ratings have equal access and negative feedback is not filtered.

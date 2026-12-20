@@ -37,7 +37,7 @@ AI-Powered-Google-Review-System/
 │       │   ├── schemas/                   # Zod Validation Schemas
 │       │   │   ├── auth.schema.ts         # Excludes is_platform_admin
 │       │   │   ├── feedback.schema.ts     # Includes consent_given
-│       │   │   ├── ai.schema.ts           # Meaningful input bounds (10-500 chars)
+│       │   │   ├── ai.schema.ts           # Feedback bounds & substantive check
 │       │   │   └── location.schema.ts     # Google URL regex validation
 │       │   ├── constants/                 # Error codes, limits, regexes
 │       │   └── index.ts                   # Library entry point

@@ -20,7 +20,7 @@ The platform is a multi-tenant SaaS designed to help local merchants simplify re
 2. **Strict Separation of Private Feedback vs. Public Review Drafting**:
    - **Private Feedback**: Customers can privately share operational feedback directly with the merchant. This feedback is securely stored for the merchant with explicit customer disclosure.
    - **Public Review Assistance**: Customers who choose to write a public review may optionally use an AI-powered writing assistant to polish their *own customer-authored feedback*.
-3. **No Synthetic Review Generation**: The platform **never generates public review content from structured data alone** (such as rating and category selection). If the customer provides no written feedback, the system offers no AI generation and directs the customer to Google directly.
+3. **No Synthetic Review Generation**: The platform **never generates public review content from structured data alone** (such as rating and category selection). If the customer provides no written feedback or only effectively empty feedback (for example whitespace-only, invisible-only, punctuation/symbol/emoji-only, sanitization-emptied, or PII-only/placeholder-only input), the system returns `insufficient_context` with no AI generation and directs the customer to Google directly.
 4. **Policy-Gated AI Polish**: AI-assisted review drafting is gated behind product and policy validation. We do not claim that AI-polished reviews are automatically Google-compliant.
 5. **Simplified Multi-Tenancy**: One independently subscribed business corresponds to one **Tenant**. A tenant manages one or more physical **Locations**, each possessing distinct **Services** and **QR Campaigns**.
 6. **Privacy by Design**: Anonymous customer review sessions require zero personal identifiable information (PII). Ephemeral session states protect against replay attacks and abuse without long-term tracking.
@@ -119,13 +119,14 @@ Google Maps User-Generated Content (UGC) Guidelines strictly prohibit:
 #### 2. Chosen Approach
 1. **Unconditional Neutral Handoff**: The public landing page prominently displays a neutral, one-click button: **"Write a Review on Google"**. No rating, service selection, or feedback is required to access Google.
 2. **Elimination of Synthetic Generation**: The platform **will not** generate public review drafts from structured data alone.
-3. **Meaningful-Input Strategy for AI Assistance**:
-   - The arbitrary "five-word" rule is removed.
-   - Instead, the backend enforces a **semantic meaningful-input check**:
-     - Non-gibberish and non-repetitive text (checked via entropy and character repetition filters).
-     - Minimum length of 10 characters after trimming whitespace.
-     - Contains substantive customer sentiment, service mention, or operational feedback.
-     - Maximum length bounded at 500 characters.
+3. **Substantive-Feedback Strategy for AI Assistance**:
+   - The arbitrary "five-word" and blanket "10-character" rules are removed.
+   - Instead, the backend enforces a **substantive written-feedback check**:
+     - Missing or effectively empty feedback returns `insufficient_context` without a provider call or quota, lease, or budget consumption. Effectively empty input includes empty or whitespace-only, invisible-formatting-only (for example U+200B), punctuation/symbol/emoji-only, sanitization-emptied, and PII-only or redaction-placeholder-only feedback.
+     - Feedback must contain at least one genuine Unicode letter or number after NFC normalization and ignoring Unicode formatting controls and PII-redaction placeholders. Combining marks are preserved, and meaningful short English, Gujarati, or Hindi feedback (such as "Great!" or "Good food") is accepted without an arbitrary minimum length or grapheme count.
+     - Non-gibberish and non-repetitive text (checked via entropy and character-repetition filters), preserving meaningful customer sentiment, service mention, or operational feedback.
+     - Maximum length bounded at 500 graphemes with a 2,000 UTF-16-code-unit transport cap.
+     - Substantive checks are applied to raw, sanitized, and post-PII-redaction copies; meaningful text containing PII remains accepted and redacted before provider transmission, while raw feedback is never logged.
 4. **Policy-Validation Gate & Feature Flag**:
    - We explicitly do **not** claim that AI-assisted review polishing is automatically Google-compliant.
    - The AI review assistance endpoint is controlled by an environment and tenant feature flag: `ENABLE_AI_ASSISTANT=true|false`. If disabled or pending legal/policy confirmation, the public interface smoothly hides the AI assist option and presents direct Google Review and private feedback routes.
@@ -137,10 +138,10 @@ flowchart TD
     Landing --> DirectGoogle["Direct Button: Review on Google<br/>(Neutral, No Gates, No Rating Required)"]
     Landing --> OptAction{"Customer Chooses Action"}
     OptAction --> PrivateFB["Private Feedback Form<br/>(Sends directly to merchant inbox with consent)"]
-    OptAction --> AuthoredAssist["Assisted Review Drafting<br/>(Requires Meaningful Customer Text)"]
+    OptAction --> AuthoredAssist["Assisted Review Drafting<br/>(Requires Substantive Customer Text)"]
     AuthoredAssist --> PolicyCheck{"Policy Gate Enabled?<br/>(ENABLE_AI_ASSISTANT)"}
     PolicyCheck -- False --> FallbackDirect["Offer Direct Google Review"]
-    PolicyCheck -- True --> ValidateInput{"Passes Meaningful Input Filter?<br/>(Non-gibberish, >=10 chars, substantive)"}
+    PolicyCheck -- True --> ValidateInput{"Passes Substantive Feedback Check?<br/>(Non-gibberish, substantive Unicode content)"}
     ValidateInput -- No --> PromptMore["Prompt for genuine details<br/>or suggest direct Google review"]
     ValidateInput -- Yes --> AIPolish["AI Polishes Customer's Text<br/>(Grammar, clarity, preserves sentiment)"]
     AIPolish --> CustomerReview["Customer Reviews & Edits Draft"]
@@ -150,13 +151,13 @@ flowchart TD
 #### 3. Alternatives Considered
 - Pre-selecting 5 stars or forcing a rating before opening Google (violates Google policy).
 - Hallucinating review text from rating + service chips (high risk of Google spam filtering).
-- Arbitrary 5-word minimum (brittle and easily bypassed with filler words).
+- Arbitrary five-word or blanket 10-character minimums (brittle, easily bypassed with filler words, and reject genuine short feedback).
 
 #### 4. Trade-offs
 Fewer public reviews may be generated compared to an aggressive "click to fake a 5-star review" model, but the platform remains authentic, legally sound, and safe from merchant profile penalties.
 
 #### 5. How We Will Test It
-Audit verification tests ensuring the Google Review link is always present on initial page load, and automated test cases verifying that AI generation requests with blank, gibberish, or repetitive characters are rejected.
+Audit verification tests ensuring the Google Review link is always present on initial page load, and automated tests verifying that AI generation requests with blank, gibberish, repetitive, invisible-only (such as U+200B), punctuation/symbol/emoji-only, sanitization-emptied, or PII-only/placeholder-only feedback return `insufficient_context` without a provider call or quota, lease, or budget consumption. Tests also verify that meaningful short English, Gujarati, and Hindi feedback still generates, and that service resolution ordering uses `displayOrder` then `name` consistently in draft generation and private-feedback snapshots.
 
 ---
 

@@ -43,21 +43,30 @@
 - **Problem**: An arbitrary "five-word" threshold is brittle (e.g. "car good yes nice thanks" passes 5 words, while "stitching flawless" is 2 words but substantive). Generating review text from structured data alone creates synthetic reviews.
 - **Chosen Approach**:
   - The platform **never generates review text from rating/service chips alone**.
-  - Customer must provide written input.
-  - The backend runs a **meaningful-input check**:
-    1. Trimmed length between 10 and 500 characters.
-    2. Heuristic entropy filter (rejects repetitive characters or gibberish).
-    3. Contains substantive experience or service details.
+  - Customer must provide genuine written input.
+  - The backend runs a **substantive meaningful-input check**:
+    1. Feedback must contain at least one Unicode letter or number after NFC normalization and removal of invisible formatting controls (`\p{Cf}`) and PII-redaction placeholders. Invisible-only (for example U+200B), punctuation/symbol/emoji-only, and PII-only or placeholder-only feedback are effectively empty and rejected.
+    2. Meaningful short feedback (for example "Great!", "Good food", or short Gujarati/Hindi phrases) is accepted; no blanket 10-character or 10-grapheme minimum is imposed. Maximum length is 500 graphemes with a 2,000 UTF-16-code-unit transport cap.
+    3. A heuristic entropy/repetition filter rejects repetitive characters or gibberish, and the input must contain substantive customer experience or service details.
 - **Policy Gate**:
   - We do **not** claim that AI polishing is automatically Google-compliant.
   - Feature is gated behind `ENABLE_AI_ASSISTANT=true|false`.
   - If disabled, the UI offers direct Google Review and private feedback routes only.
-- **Testing**: Automated unit tests with synthetic test suite (AC-AI-001 through 012).
-- **Current implementation note (December 2026)**: The runtime and its tests still
-  accept empty feedback and inputs shorter than 10 graphemes and generate a draft from
-  the rating plus selected services. This pre-existing behavior is preserved pending an
-  explicit product/legal decision; it is intentionally not resolved by the business AI
-  profile work. See `docs/BUSINESS_AI_PROFILES.md` for the recorded discrepancy.
+- **Testing**: Automated unit and route tests with synthetic test data (AC-AI-001 through
+  012), including effectively empty inputs, resource non-consumption, and short
+  multilingual feedback acceptance.
+- **Implementation note (December 2026)**: The runtime and public route enforce the
+  no-structured-input-only-draft principle at raw, sanitized, validator, and
+  post-PII-redaction checkpoints. Missing, empty, whitespace-only, sanitization-emptied,
+  invisible-only (for example U+200B), punctuation/symbol/emoji-only, PII-only, and
+  redaction-placeholder-only feedback returns HTTP 200 `insufficient_context` with
+  `draft: null`, unchanged `generationsRemaining`, and `isReplay: false` for new
+  requests; it increments `insufficient_context` analytics without a provider call or
+  quota, lease, budget, or draft consumption. Meaningful short feedback (including
+  English, Gujarati, and Hindi inputs shorter than 10 graphemes) is accepted, and no
+  blanket 10-grapheme minimum is enforced. See `docs/BUSINESS_AI_PROFILES.md` for
+  implementation detail; staging and public launch remain subject to independent audit
+  and the policy gate.
 
 ### Decision 3: Private Feedback as a Separate Product Capability
 - **Problem**: Business owners need to know about customer dissatisfaction or operational issues, but diverting low-star customers into private forms is illegal review gating under Google policies.
@@ -119,7 +128,7 @@
 1. **Simplified Tenant Schema**: `tenants → locations → services/qr_campaigns` implemented in Drizzle ORM.
 2. **Dedicated Session Tables**: `sessions` (7-day owner auth) and `ephemeral_sessions` (30-min anonymous client tracking) in PostgreSQL.
 3. **Platform Admin Security**: `is_platform_admin` excluded from user APIs; actions audited in `admin_audit_logs`.
-4. **Meaningful-Input AI Validation**: Arbitrary 5-word rule removed; semantic and heuristic validation enforced.
+4. **Substantive-Input AI Validation**: Arbitrary 5-word and blanket 10-character rules removed; substantive Unicode content, PII/invisible stripping, entropy/repetition, and heuristic validation enforced.
 5. **Policy-Gated AI Polish**: Controlled via `ENABLE_AI_ASSISTANT`; no claim of automatic Google compliance.
 6. **Separate Private Feedback**: Explicit consent, optional contact, tenant-scoped access, log redaction.
 7. **QR Resolution Endpoint**: `GET /api/v1/public/qr/:code` returning public-safe metadata and an ephemeral session.
@@ -139,7 +148,7 @@
 - Dynamic QR code generation (printable SVG/PNG download).
 - Mobile customer landing page with direct Google Review button.
 - Private customer feedback submission with explicit consent and merchant inbox.
-- Policy-gated AI review polish engine for meaningful customer-authored feedback.
+- Policy-gated AI review polish engine for substantive customer-authored feedback.
 - Aggregate funnel analytics (scans, direct clicks, drafts assisted, copies).
 - Platform admin tenant suspension and audit logging.
 

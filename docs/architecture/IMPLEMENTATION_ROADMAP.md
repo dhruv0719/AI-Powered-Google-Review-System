@@ -52,7 +52,7 @@ This guarantees that the business owner and customer journeys are 100% functiona
                v
 [ Milestone 6: AI Integration (Policy-Gated Polish Engine) ]
   - Policy feature gate (ENABLE_AI_ASSISTANT)
-  - Meaningful-input validation strategy (non-gibberish, >=10 chars)
+  - Meaningful-input validation strategy (non-gibberish, substantive Unicode content; rejects effectively empty feedback without an arbitrary 10-character minimum)
   - Configurable AiProvider adapter (Gemini / OpenAI / Mock)
   - Atomic ephemeral session quota & replay protection
                |
@@ -181,12 +181,12 @@ This guarantees that the business owner and customer journeys are 100% functiona
   - `apps/frontend/src/pages/public/ReviewAssist.tsx`
   - `apps/backend/tests/unit/ai_prompt_safety.test.ts`
 - **Tests Required**:
-  - Meaningful-input validation tests: rejects empty, gibberish, repetitive, or < 10 character inputs.
+  - Substantive-input validation tests: rejects empty, gibberish, repetitive, invisible-only, punctuation/symbol-only, and PII/placeholder-only inputs without provider/quota/lease/budget consumption; accepts meaningful short multilingual feedback.
   - Policy gate test: when `ENABLE_AI_ASSISTANT=false`, endpoint returns `503 FEATURE_DISABLED` and UI hides the assist option.
   - Atomic ephemeral session quota test: 4th regeneration request returns `429 Quota Exceeded` via atomic SQL query.
   - Model verification test against configured `AI_PROVIDER` and `AI_MODEL`.
 - **Definition of Done (DoD)**:
-  - Customer can enter meaningful feedback and receive an AI-polished draft.
+  - Customer can enter substantive customer-written feedback and receive an AI-polished draft.
   - Customer can edit, copy to clipboard, and proceed to Google.
   - All automated prompt-safety and quota-enforcement tests pass.
 

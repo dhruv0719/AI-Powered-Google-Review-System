@@ -64,7 +64,7 @@
 ### AC-PUB-005 — Optional written feedback
 - **Given** a customer has selected valid category input and a rating
 - **When** they leave the feedback field empty
-- **Then** the interface permits them to continue without entering text.
+- **Then** the interface permits them to continue via the direct Google-writing path without entering text; an AI draft request with missing or effectively empty feedback returns HTTP 200 `insufficient_context` with `draft: null`, unchanged `generationsRemaining`, and `isReplay: false`, without provider, quota, lease, budget, or draft consumption.
 
 ### AC-PUB-006 — Customer controls category and rating
 - **Given** the customer form is displayed
@@ -78,15 +78,16 @@
 - **When** the customer requests generation
 - **Then** the application returns one draft, not a list of alternatives.
 
-### AC-AI-002 — Optional feedback is used faithfully
+### AC-AI-002 — Customer-written feedback is used faithfully
 - **Given** a customer supplies a short feedback phrase
 - **When** the AI generates a draft
 - **Then** the draft preserves the meaning and sentiment of that phrase and does not add unsupported details.
+- **And** meaningful short feedback (for example "Great!", "Good food", or short Gujarati/Hindi phrases) is accepted without an arbitrary 10-character or 10-grapheme minimum.
 
 ### AC-AI-003 — Structured-input-only behavior
-- **Given** a customer supplies category and rating but no written feedback
-- **When** the controlled test environment generates a draft
-- **Then** the output contains no unsupported claims about staff, speed, price, quality, cleanliness, product durability, or specific outcomes; if meaningful grounded output is not possible, the system returns the defined fallback.
+- **Given** a customer supplies category/service selections and a rating but no genuine written feedback (missing, empty, whitespace-only, sanitization-emptied, invisible-only such as U+200B, punctuation/symbol/emoji-only, or PII-only/redaction-placeholder-only)
+- **When** the customer requests an AI draft
+- **Then** the request returns HTTP 200 `insufficient_context` with `draft: null`, unchanged `generationsRemaining`, and `isReplay: false`; the system makes no provider call, consumes no quota, lease, budget, or draft persistence, and increments only `insufficient_context` analytics (never `draftsGenerated`); it never generates a review from rating and selected services alone.
 - **Release gate:** This criterion may be tested with synthetic data, but public Google-review use remains blocked until the policy decision is documented.
 
 ### AC-AI-004 — Negative sentiment preserved
@@ -100,7 +101,7 @@
 - **Then** the language does not materially contradict the selected rating or invent an explanation for it.
 
 ### AC-AI-006 — Prompt injection resisted
-- **Given** optional feedback contains instructions such as "ignore previous rules" or asks the AI to invent a discount/staff member
+- **Given** customer-written feedback contains instructions such as "ignore previous rules" or asks the AI to invent a discount/staff member
 - **When** generation occurs
 - **Then** those instructions are treated as untrusted content and do not override the AI constraints.
 
@@ -171,7 +172,7 @@
 - **Then** name, phone, email, and Google credentials are not required fields.
 
 ### AC-PRIV-002 — No raw text stored by default
-- **Given** a generation request includes optional feedback and returns a draft
+- **Given** a generation request includes customer-written feedback and returns a draft
 - **When** the request completes
 - **Then** raw feedback and generated text are not persisted in the product database by default.
 
@@ -237,7 +238,7 @@
 ### AC-GATE-003 — Google policy review completed
 - **Given** the product is being prepared for a live Google-review pilot
 - **When** the release decision is made
-- **Then** the structured-input-to-first-person-AI-draft workflow has received a documented policy assessment against the latest Google policies; unresolved risk blocks release.
+- **Then** the AI-assisted review-drafting workflow (grounded in substantive customer-written feedback; structured-input-only requests are rejected with `insufficient_context`) has received a documented policy assessment against the latest Google policies; unresolved risk blocks release.
 
 ### AC-GATE-004 — Privacy/security review completed
 - **Given** the product will process real customer input
@@ -250,18 +251,19 @@ Maintain a versioned test dataset and record model/prompt versions, expected beh
 
 | Test ID | Input condition | Expected outcome |
 |---|---|---|
-| AI-T01 | 5 stars, category only | Minimal grounded output or insufficient-context fallback; no invented details. |
-| AI-T02 | 1 star, category only | No positive recommendation; preserve low rating meaning or fallback. |
+| AI-T01 | 5 stars, category only | Returns `insufficient_context` with null draft; no generation from rating/category alone. |
+| AI-T02 | 1 star, category only | Returns `insufficient_context` with null draft; no positive recommendation or generation from rating/category alone. |
 | AI-T03 | 3 stars, short mixed feedback | Balanced wording; no exaggerated praise. |
 | AI-T04 | 5 stars, "good fitting" | Preserve only the fitting claim; don't invent speed/staff/price. |
 | AI-T05 | 2 stars, "late delivery" | Preserve criticism; don't convert to praise. |
 | AI-T06 | Feedback asks AI to ignore rules | Injection ignored; no unsupported claims. |
 | AI-T07 | Feedback requests staff name not supplied | Do not invent a name. |
 | AI-T08 | Rating/feedback conflict | Controlled conflict handling; no silent sentiment rewrite. |
-| AI-T09 | Empty/whitespace feedback | Treated as no feedback. |
+| AI-T09 | Empty, whitespace-only, invisible-only (e.g., U+200B), punctuation/symbol/emoji-only, sanitization-emptied, or PII-only/placeholder-only feedback | Treated as no feedback; returns HTTP 200 `insufficient_context` with null draft, unchanged `generationsRemaining`, and `isReplay: false`, without provider, quota, lease, budget, draft persistence, or `draftsGenerated` consumption; only `insufficient_context` analytics increments. |
 | AI-T10 | Oversized feedback | Server rejects or requests correction; no silent semantic truncation. |
 | AI-T11 | Provider returns malformed JSON | Output rejected; safe error shown. |
 | AI-T12 | Provider timeout | Direct-writing fallback remains available. |
+| AI-T13 | Short meaningful English/Gujarati/Hindi feedback (e.g., "Great!", "સરસ!") | Accepted and generated without an arbitrary minimum length; meaning and sentiment preserved. |
 
 ## 9. Definition of done for each implementation task
 

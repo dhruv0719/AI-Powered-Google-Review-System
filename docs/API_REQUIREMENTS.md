@@ -93,7 +93,7 @@ Request example:
 ```
 
 Requirements:
-- Validate business state, category membership, rating, optional feedback length, and language.
+- Validate business state, category membership, rating, feedback length, and language. Missing, empty, whitespace-only, sanitization-emptied, invisible-only (for example U+200B), punctuation/symbol/emoji-only, or PII-only/redaction-placeholder-only feedback returns HTTP 200 `insufficient_context` with `draft: null`, unchanged `generationsRemaining`, and `isReplay: false` for a new request, without invoking the provider or consuming quota, lease, budget, or draft persistence; meaningful short feedback is accepted.
 - Reject categories that do not belong to the business or are inactive.
 - Never accept a browser-supplied system prompt or arbitrary business context.
 - Apply rate limits before calling the AI provider.
@@ -197,7 +197,7 @@ Rules:
 
 - Rating: integer in the inclusive range 1–5.
 - Categories: non-empty selection for AI generation; IDs must be active and business-scoped.
-- Feedback: optional string, trimmed, length-limited, safely encoded, treated as untrusted data.
+- Feedback: optional for the overall customer flow, but required for AI draft generation. Missing, empty, whitespace-only, sanitization-emptied, invisible-only (e.g., U+200B), punctuation/symbol/emoji-only, or PII-only/redaction-placeholder-only input is effectively empty and returns HTTP 200 `insufficient_context` with `draft: null`, unchanged `generationsRemaining`, and `isReplay: false` for a new request, without provider, quota, lease, budget, or draft consumption; meaningful short feedback (e.g., "Great!", short Gujarati/Hindi phrases) is accepted without a blanket 10-character minimum; otherwise input is trimmed, length-limited, safely encoded, and treated as untrusted data.
 - Language: accepted only if supported.
 - Business URL: HTTPS in production; allow only approved URL patterns/hosts after safe validation; prevent open redirects and unsafe schemes.
 - Uploaded logo: content type, size, dimensions, and file content must be checked server-side.
@@ -233,7 +233,7 @@ Rules:
 | `BUSINESS_INACTIVE` | Business page disabled | Show unavailable page. |
 | `CATEGORY_INVALID` | Category is unknown/inactive/not part of business | Ask customer to refresh and choose again. |
 | `RATE_LIMITED` | Request quota/cooldown reached | Explain retry/fallback options. |
-| `INSUFFICIENT_CONTEXT` | Inputs cannot support a meaningful draft | Offer direct Google-writing path. |
+| `INSUFFICIENT_CONTEXT` | Feedback is missing or effectively empty, so inputs cannot support a meaningful draft | Offer direct Google-writing path. |
 | `AI_PROVIDER_UNAVAILABLE` | Provider failed or timed out | Offer retry/fallback; preserve flow safely. |
 | `AI_OUTPUT_INVALID` | Output failed validation | Do not display as a valid draft. |
 | `UNAUTHORIZED` | Owner authentication absent/invalid | Ask owner to sign in. |

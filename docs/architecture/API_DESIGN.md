@@ -86,9 +86,9 @@
   - Requires `ENABLE_AI_ASSISTANT=true`. If disabled, returns `503 FEATURE_DISABLED`.
   - We do **not** claim that AI polishing is automatically Google-compliant.
   - **Meaningful-Input Strategy**:
-    - Feedback must be substantive, trimmed, between 10 and 500 characters.
+    - Feedback must be substantive, trimmed, and length-limited (maximum 500 graphemes with a 2,000 UTF-16-code-unit transport cap). Feedback is substantive only when it contains at least one Unicode letter or number after NFC normalization and ignoring invisible formatting controls and PII-redaction placeholders; no blanket 10-character or 10-grapheme minimum is applied, so short meaningful multilingual feedback (for example "Great!" or short Gujarati/Hindi phrases) is accepted.
     - Passes heuristic entropy check (rejects gibberish like "asdfghjkl" or repeated characters "aaaaaaa").
-    - The API strictly rejects empty, rating-only, or structured-only generation requests.
+    - The API strictly rejects missing, empty, whitespace-only, sanitization-emptied, invisible-only, punctuation/symbol/emoji-only, PII-only, placeholder-only, rating-only, or structured-only generation requests. Rejection returns HTTP 200 `insufficient_context` with `draft: null`, unchanged `generationsRemaining`, and `isReplay: false` for a new request; it increments `insufficient_context` analytics and consumes no provider call, quota, lease, budget, or draft persistence.
 - **Authentication**: Anonymous ephemeral session (`X-Review-Session` header or cookie).
 - **Concurrency & Quotas**: Atomic update on `ephemeral_sessions`; max 3 regenerations per session.
 - **Rate Limit**: 5 requests / 5 minutes per session token.
@@ -109,7 +109,7 @@
   }
   ```
 - **Error Cases**:
-  - `400 INPUT_NOT_MEANINGFUL`: Text is too short, repetitive, or lacks substantive content.
+  - `200` with status `insufficient_context`: Feedback is missing or effectively empty (empty, whitespace-only, sanitization-emptied, invisible-only, punctuation/symbol/emoji-only, PII-only/placeholder-only). Returns `draft: null` with unchanged regeneration quota and consumes no provider call, quota, lease, budget, or draft persistence.
   - `401 INVALID_SESSION`: Ephemeral session expired or missing.
   - `429 QUOTA_EXCEEDED`: Max 3 regenerations reached for this session.
   - `503 FEATURE_DISABLED`: AI review polishing is disabled under current policy gate.

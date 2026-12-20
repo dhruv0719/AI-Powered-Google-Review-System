@@ -18,13 +18,13 @@
 
 The AI-Powered Google Review System is a QR-based, mobile-first tool that helps customers express a genuine experience as a clear review draft with less writing effort.
 
-A customer scans a business's QR code, selects the service or experience they want to describe, chooses their own rating, and may optionally add a few words of feedback. The AI creates one editable review draft from those inputs. The customer can edit or regenerate the draft, copy it, open the business's Google review page, and independently submit their review.
+A customer scans a business's QR code, selects the service or experience they want to describe, chooses their own rating, and may add short written feedback. The AI creates one editable review draft from those inputs when substantive customer-written feedback is supplied; missing or effectively empty feedback returns `insufficient_context` and points the customer to direct Google writing. The customer can edit or regenerate the draft, copy it, open the business's Google review page, and independently submit their review.
 
 The product is intended to reduce the effort involved in writing—not to choose a rating, manufacture an experience, or guarantee positive reviews.
 
 ### Product in one sentence
 
-**Help customers turn their own service selection, rating, and optional feedback into an editable review draft, then let them decide whether and what to publish.**
+**Help customers turn their own service selection, rating, and genuine written feedback into an editable review draft, then let them decide whether and what to publish.**
 
 ## 2. Problem statement
 
@@ -49,7 +49,7 @@ The business wants a simple, repeatable way to invite customers to leave their o
 
 ### 2.4 Problem hypothesis to validate
 
-If customers can create and review a draft using a service/category selection and their own rating—with optional short feedback—more customers may be willing to complete the review-writing step.
+If customers can create and review a draft from their own substantive short feedback, service/category selection, and rating—without writing a full paragraph—more customers may be willing to complete the review-writing step.
 
 This is a hypothesis, not a proven outcome. The pilot must measure whether the flow is genuinely easier and whether customers are comfortable using it.
 
@@ -62,7 +62,7 @@ Make it easier for customers to express genuine business experiences in their ow
 ### 3.2 Product principles
 
 1. **Customer controls the review:** The customer chooses the rating, selects what experience to describe, reviews the generated text, edits it if needed, and decides whether to publish.
-2. **Low friction:** Written feedback is optional. A customer should not have to write a paragraph to use the product.
+2. **Low friction:** Written feedback is optional for the overall flow and direct Google-writing path, but substantive written feedback is required for AI drafting. A customer should not have to write a paragraph.
 3. **Faithful representation:** AI must not invent facts, events, service details, staff behavior, prices, timing, or outcomes that the customer did not provide or select.
 4. **Equal treatment of ratings:** The flow must work consistently for 1–5 star selections. Negative or mixed experiences must not be blocked, hidden, or diverted away from Google.
 5. **Business simplicity:** A business owner should be able to configure the page and display a QR code without technical knowledge.
@@ -79,7 +79,7 @@ Needs:
 - A quick, mobile-friendly experience.
 - The ability to select their own rating.
 - The ability to describe the relevant service or category.
-- The option to add a few words, without being forced to write.
+- The option to add a few words of substantive feedback for AI drafting, or skip AI assistance and use the direct Google-writing path.
 - Control to inspect, edit, reject, copy, and submit the review themselves.
 
 ### 4.2 Secondary user: Business owner / manager
@@ -103,7 +103,7 @@ Other local service businesses may be considered later, but the first pilot shou
 ### For customers
 - Less effort than writing a review from a blank page.
 - Ability to provide feedback through simple selections.
-- Optional text input for customers who want to add detail.
+- Short written feedback input required for AI drafting, or the direct Google-writing path without AI.
 - Full control over the final review and whether to publish it.
 
 ### For businesses
@@ -126,8 +126,8 @@ Position the product as a **customer-controlled, AI-assisted review drafting and
 | C-02 | Business identity | Show the configured business name and approved branding. |
 | C-03 | Service/category selection | Customer can select the service or experience they want to describe from the business's configured options. Exact single-select vs multi-select behavior remains an open decision. |
 | C-04 | Rating selection | Customer independently selects a rating from 1 to 5. No rating is preselected. |
-| C-05 | Optional written feedback | Customer may leave a short comment or skip the field. It must not be required to proceed. |
-| C-06 | AI draft generation | Generate one review draft using the rating, selected category/service, and any optional feedback supplied by the customer. |
+| C-05 | Optional written feedback | Customer may leave a short substantive comment. Feedback is optional for the overall flow and direct Google-writing path, but required for AI draft generation; missing or effectively empty feedback returns `insufficient_context` and offers direct Google writing. |
+| C-06 | AI draft generation | Generate one review draft using the rating, selected category/service, and the customer-written feedback required for AI generation. |
 | C-07 | Draft editing | Customer can edit the generated text before copying it. |
 | C-08 | Regeneration | Customer can request another draft using the same original inputs. Apply a configurable abuse/cost limit. |
 | C-09 | Customer confirmation | Before leaving the product, clearly ask the customer to confirm that the draft accurately represents their own experience. |
@@ -184,8 +184,8 @@ The following are explicitly not part of the first release:
 3. Customer scans the QR code and sees the business identity.
 4. Customer selects the service/category that matches their own experience.
 5. Customer independently chooses a 1–5 star rating; the form does not preselect a value.
-6. Customer may add a few words or skip the optional feedback field.
-7. Customer requests an AI-generated draft.
+6. Customer adds substantive written feedback required for AI drafting, or chooses the direct Google-writing path without AI.
+7. Customer requests an AI-generated draft (the system returns `insufficient_context` and offers direct Google writing if feedback is missing or effectively empty).
 8. Customer reads the draft, edits it or regenerates it if needed.
 9. Customer confirms the text accurately represents their own experience.
 10. Customer copies the text and opens the Google review page.
@@ -210,7 +210,7 @@ The generation request may contain:
 - Business display name or other approved business context, if needed for the draft.
 - Customer-selected service/category values.
 - Customer-selected rating (1–5).
-- Optional customer-written feedback.
+- Customer-written feedback (required for AI draft generation; optional for the overall flow and direct Google writing).
 - Selected output language, if language selection is included in the MVP (to be decided).
 
 The system must not infer that a customer used a service merely because it is available in the business's catalogue. Only customer-selected categories may be considered as input.
@@ -220,7 +220,7 @@ The system must not infer that a customer used a service merely because it is av
 - Generate one concise, natural-sounding draft per request.
 - Use only the information in the generation input and carefully bounded implications of the customer's selected rating.
 - When written feedback is present, preserve its meaning and do not introduce unsupported claims.
-- When written feedback is absent, create only a minimal draft grounded in the selected category and rating. Do not add details such as staff friendliness, speed, price, quality, cleanliness, or specific outcomes unless provided by the customer.
+- When written feedback is absent or effectively empty, do not generate a draft; return `insufficient_context` and offer the direct Google-writing path. Do not create a minimal draft grounded only in the selected category and rating.
 - Do not change the sentiment implied by the rating or rewrite a low rating as a positive review.
 - Do not include promotional copy, keywords inserted for search ranking, requests to mention a staff member, or claims that the customer did not provide.
 - Do not make the generated text sound like a verified testimonial if the available input does not support that level of detail.
@@ -256,7 +256,7 @@ Customer feedback and generated review text should not be stored in the product 
 
 ### 10.3 Third-party AI processing
 
-Optional feedback must be sent to an AI provider to generate a draft. Before launch, the team must review the provider's data handling, retention, training, and deletion terms. The product must not promise that no data is retained anywhere unless the selected provider's terms and configuration support that statement.
+Customer-written feedback supplied for AI drafting must be sent to an AI provider to generate a draft. Before launch, the team must review the provider's data handling, retention, training, and deletion terms. The product must not promise that no data is retained anywhere unless the selected provider's terms and configuration support that statement.
 
 ### 10.4 Open privacy decisions
 
@@ -280,7 +280,7 @@ Product implications:
 - AI output must be grounded in the customer's actual experience and must not fabricate claims.
 - Do not promise that Google will publish a generated review or that use of the product is endorsed by Google.
 
-**Policy risk requiring validation:** Google explicitly applies its content policies to AI-generated contributions. The exact acceptability of a workflow that drafts first-person review text from structured selections alone is not guaranteed by the fact that the customer approves it. Before public launch, review the latest Google policy and consider obtaining appropriate policy/legal advice. If a draft cannot be grounded in enough customer-provided information, the product should offer the direct Google-writing path instead of inventing an experience.
+**Policy risk requiring validation:** Google explicitly applies its content policies to AI-generated contributions. Even when grounded in substantive customer-written feedback, the exact acceptability of AI-assisted first-person review drafting is not guaranteed by the fact that the customer approves it. Before public launch, review the latest Google policy and consider obtaining appropriate policy/legal advice. The system does not generate drafts from structured selections alone and offers the direct Google-writing path when feedback is missing or effectively empty.
 
 Official references (review again before launch):
 - Google Business Profile Help — Create a Google link or QR code to request reviews: https://support.google.com/business/answer/16816815
@@ -339,7 +339,7 @@ The MVP is ready for a controlled pilot when:
 1. The pilot business can configure its name, branding, Google review URL, and service/category options.
 2. A QR code reliably opens the correct business page on common mobile browsers.
 3. A customer can independently select a category and 1–5 rating, with no default rating.
-4. Written feedback is optional and can be skipped.
+4. Written feedback is optional for the overall flow and direct Google-writing path, but AI draft generation requires substantive customer-written feedback; missing or effectively empty feedback returns `insufficient_context` and offers direct Google writing.
 5. AI generates at most one draft at a time and follows the grounding rules in Section 9.
 6. Customers can edit, regenerate within limits, copy, or reject the draft.
 7. All ratings have the same Google handoff path.
@@ -354,7 +354,7 @@ The MVP is ready for a controlled pilot when:
 | Type | Assumption / risk | Response |
 |---|---|---|
 | Product assumption | Customers are more willing to select categories and stars than write a review from scratch. | Validate through observed pilot usage and customer feedback. |
-| Product risk | Some customers may not consider a rating/category selection enough context for a meaningful review draft. | Keep drafts minimal; provide a direct Google-writing fallback. |
+| Product risk | Some customers may not consider a rating/category selection enough context for a meaningful review draft. | Require substantive customer-written feedback for AI drafting; provide a direct Google-writing fallback. |
 | Trust risk | AI may add unsupported claims or exaggerate sentiment. | Constrained generation, output checks, customer confirmation, and test cases across all ratings. |
 | Platform risk | Google may treat some AI-assisted review workflows as non-genuine or manipulated. | Follow current policy, keep customer in control, and validate before public rollout. |
 | Adoption risk | Owners may continue writing reviews for customers rather than letting customers control the flow. | Design the QR experience for the customer's own device and train pilot staff on neutral invitations. |
@@ -367,7 +367,7 @@ These questions must be resolved before finalizing detailed requirements and sys
 
 1. **Category selection:** Can the customer select one service/category or multiple?
 2. **Rating interaction:** Is one overall 1–5 rating enough, or should ratings be associated with individual categories? MVP recommendation: one overall rating.
-3. **Rating-only output:** What is the minimum acceptable output when feedback is blank? Define when to generate a minimal draft versus offer direct Google writing.
+3. **Rating-only output:** Missing or effectively empty feedback is rejected with `insufficient_context` and directs the customer to Google writing. Meaningful short customer-written feedback is accepted and no blanket 10-character minimum is enforced; any future minimum-length policy requires explicit product/legal review.
 4. **Language:** Which language(s) are required for the first pilot (for example, English, Gujarati, Hindi)?
 5. **Business configuration:** Which fields are mandatory, and who is allowed to edit them?
 6. **Regeneration limit:** How many generations per customer session are allowed?
@@ -380,7 +380,7 @@ These questions must be resolved before finalizing detailed requirements and sys
 
 | ID | Decision | Status |
 |---|---|---|
-| D-001 | Customer written feedback is optional. | Agreed |
+| D-001 | Customer written feedback is optional for the overall flow and direct Google-writing path, but substantive written feedback is required for AI draft generation. | Agreed |
 | D-002 | Customer-selected rating and service/category are core inputs. | Agreed |
 | D-003 | AI generates one draft at a time. | Agreed |
 | D-004 | Customer can regenerate a draft. | Agreed; limit TBD |
