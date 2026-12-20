@@ -9,6 +9,7 @@ import {
   qrCampaigns,
 } from '../drizzle/schema.js';
 import { getEnv } from '../config/env.js';
+import { prepareFeedbackForGeneration } from './feedback_preparation.js';
 
 export type TenantUsageMetric =
   | 'insufficient_context'
@@ -218,6 +219,7 @@ export interface SessionContext {
 
 export interface ReplayCheckResult {
   isReplay: boolean;
+  replaySuppressed?: boolean;
   draft?: string;
   generationsRemaining: number;
   sessionContext?: SessionContext;
@@ -239,7 +241,10 @@ export async function checkSessionAndReplay(
   sessionId: string,
   clientDraftId: string,
   payloadFingerprint: string,
-  monthKey: string = getCurrentMonthKey()
+  monthKey: string = getCurrentMonthKey(),
+  compatiblePayloadFingerprints: readonly string[] = [],
+  feedback?: string,
+  requestedLanguage?: string
 ): Promise<ReplayCheckResult> {
   const rows = await db.execute(sql`
     SELECT 
@@ -307,19 +312,69 @@ export async function checkSessionAndReplay(
   }
 
   // 5. Draft Idempotency Replay Check
+  const currentQuota = Number(row.generations_remaining);
+  const sessionContext: SessionContext = {
+    sessionId: row.session_id,
+    tenantId: row.tenant_id,
+    tenantName: String(row.tenant_name || ''),
+    locationId: row.location_id,
+    locationName: String(row.location_name || ''),
+    campaignId: row.campaign_id,
+    generationsRemaining: currentQuota,
+    businessCategory: row.business_category ? String(row.business_category) : null,
+    businessDescription: row.business_description ? String(row.business_description) : null,
+    brandVoice: String(row.brand_voice || 'friendly_professional'),
+    preferredLanguage: String(row.preferred_language || 'en'),
+    customAiInstructions: row.custom_ai_instructions
+      ? String(row.custom_ai_instructions)
+      : null,
+    restrictedClaims: row.restricted_claims ? String(row.restricted_claims) : null,
+  };
+
   if (row.draft_id) {
-    if (row.payload_fingerprint !== payloadFingerprint) {
+    const acceptedFingerprints = new Set<string>([
+      payloadFingerprint,
+      ...compatiblePayloadFingerprints,
+    ]);
+    if (!acceptedFingerprints.has(String(row.payload_fingerprint))) {
       throw new IdempotencyConflictError();
     }
+
+    const feedbackPreparation = prepareFeedbackForGeneration({
+      feedback,
+      requestedLanguage,
+      tenantPreferredLanguage: sessionContext.preferredLanguage,
+      targetContext: {
+        tenantName: sessionContext.tenantName,
+        locationName: sessionContext.locationName,
+      },
+    });
+
+    if (feedbackPreparation.outcome === 'validation_error') {
+      throw new AiValidationError(feedbackPreparation.message);
+    }
+
+    if (feedbackPreparation.outcome === 'insufficient_context') {
+      // A legacy draft exists for this idempotency key, but the retried feedback
+      // is not eligible under the shared preparation pipeline. Return the session
+      // context so the orchestrator can reject it without replaying or consuming quota.
+      return {
+        isReplay: false,
+        replaySuppressed: true,
+        generationsRemaining: currentQuota,
+        sessionContext,
+      };
+    }
+
     return {
       isReplay: true,
       draft: row.draft_text,
-      generationsRemaining: Number(row.generations_remaining),
+      generationsRemaining: currentQuota,
+      sessionContext,
     };
   }
 
   // 6. Session Quota Pre-check for new draft
-  const currentQuota = Number(row.generations_remaining);
   if (currentQuota <= 0) {
     throw new QuotaExceededError();
   }
@@ -360,23 +415,7 @@ export async function checkSessionAndReplay(
   return {
     isReplay: false,
     generationsRemaining: currentQuota,
-    sessionContext: {
-      sessionId: row.session_id,
-      tenantId: row.tenant_id,
-      tenantName: String(row.tenant_name || ''),
-      locationId: row.location_id,
-      locationName: String(row.location_name || ''),
-      campaignId: row.campaign_id,
-      generationsRemaining: currentQuota,
-      businessCategory: row.business_category ? String(row.business_category) : null,
-      businessDescription: row.business_description ? String(row.business_description) : null,
-      brandVoice: String(row.brand_voice || 'friendly_professional'),
-      preferredLanguage: String(row.preferred_language || 'en'),
-      customAiInstructions: row.custom_ai_instructions
-        ? String(row.custom_ai_instructions)
-        : null,
-      restrictedClaims: row.restricted_claims ? String(row.restricted_claims) : null,
-    },
+    sessionContext,
   };
 }
 

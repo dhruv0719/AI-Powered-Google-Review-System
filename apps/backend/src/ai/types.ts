@@ -27,6 +27,7 @@ export interface ValidationFailure {
   reasonCode:
     | 'INPUT_TOO_SHORT'
     | 'INPUT_TOO_LONG'
+    | 'NON_SUBSTANTIVE_INPUT'
     | 'INSUFFICIENT_WORDS'
     | 'REPEATED_GRAPHEME_FLOOD'
     | 'LOW_CHARACTER_DIVERSITY'
@@ -85,30 +86,72 @@ export interface AiGenerationResult {
 
 // --- Typed Errors ---
 
+export interface AiErrorMetadata {
+  providerName?: string;
+  reasonCode?: string;
+}
+
+function readSafeAiErrorMetadata(metadata: unknown): AiErrorMetadata {
+  if (!metadata || typeof metadata !== 'object') return {};
+  const record = metadata as Record<string, unknown>;
+  const result: AiErrorMetadata = {};
+  if (typeof record.providerName === 'string' && record.providerName.trim().length > 0) {
+    result.providerName = record.providerName.trim();
+  }
+  if (typeof record.reasonCode === 'string' && record.reasonCode.trim().length > 0) {
+    result.reasonCode = record.reasonCode.trim();
+  }
+  return result;
+}
+
 export class AiProviderTimeoutError extends Error {
   public readonly code = 'AI_PROVIDER_TIMEOUT';
-  constructor(message = 'AI provider request timed out') {
+  public readonly providerName?: string;
+  public readonly reasonCode: string;
+
+  constructor(message = 'AI provider request timed out', metadata?: AiErrorMetadata) {
     super(message);
     this.name = 'AiProviderTimeoutError';
+    const safeMeta = readSafeAiErrorMetadata(metadata);
+    this.providerName = safeMeta.providerName;
+    this.reasonCode = safeMeta.reasonCode ?? 'PROVIDER_TIMEOUT';
   }
 }
 
 export class AiProviderUnavailableError extends Error {
   public readonly code = 'AI_PROVIDER_UNAVAILABLE';
+  public readonly providerName?: string;
+  public readonly reasonCode: string;
+
   constructor(
     message = 'AI provider is unavailable or rate limited',
-    public readonly retryAfterSeconds?: number
+    public readonly retryAfterSeconds?: number,
+    metadata?: AiErrorMetadata
   ) {
     super(message);
     this.name = 'AiProviderUnavailableError';
+    const safeMeta = readSafeAiErrorMetadata(metadata);
+    this.providerName = safeMeta.providerName;
+    this.reasonCode = safeMeta.reasonCode ?? 'PROVIDER_UNAVAILABLE';
   }
 }
 
+/**
+ * Malformed provider output error. Raw provider output is intentionally never stored on the
+ * error object (not even as an enumerable/non-enumerable field) so it cannot serialize into
+ * logs. Only safe metadata (provider name/reason code) is retained.
+ */
 export class AiMalformedResponseError extends Error {
   public readonly code = 'MALFORMED_PROVIDER_OUTPUT';
-  constructor(message: string, public readonly rawPayload?: unknown) {
+  public readonly providerName?: string;
+  public readonly reasonCode: string;
+
+  constructor(message: string, metadata?: unknown) {
     super(message);
     this.name = 'AiMalformedResponseError';
+    const safeMeta = readSafeAiErrorMetadata(metadata);
+    this.providerName = safeMeta.providerName;
+    this.reasonCode = safeMeta.reasonCode ?? 'MALFORMED_RESPONSE';
   }
 }
 
@@ -118,8 +161,11 @@ export class AiMalformedResponseError extends Error {
  * pre-provider path refund global budget instead of charging a provider attempt.
  */
 export class AiPromptTooLargeError extends AiMalformedResponseError {
-  constructor(message = `Total prompt character length exceeds the maximum safety ceiling`) {
-    super(message);
+  constructor(
+    message = `Total prompt character length exceeds the maximum safety ceiling`,
+    metadata?: AiErrorMetadata
+  ) {
+    super(message, { ...metadata, reasonCode: metadata?.reasonCode ?? 'PROMPT_TOO_LARGE' });
     this.name = 'AiPromptTooLargeError';
   }
 }

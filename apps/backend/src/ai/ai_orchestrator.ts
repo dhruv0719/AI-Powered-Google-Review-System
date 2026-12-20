@@ -8,18 +8,14 @@ import {
   RATING_SENTIMENT_MAP,
 } from '@review-system/shared';
 import { services } from '../drizzle/schema.js';
-import { MeaningfulInputValidator } from './input_validator.js';
-import { DeterministicInstructionSanitizer } from './instruction_sanitizer.js';
-import { ThirdPartyAllegationGuard } from './third_party_allegation_guard.js';
-import { PiiRedactor } from './pii_redactor.js';
+import { prepareFeedbackForGeneration } from './feedback_preparation.js';
 import { PromptEngine } from './prompt_engine.js';
 import { OutputValidationPipeline } from './output_validator.js';
 import { AiProvider } from './adapters/ai_provider.interface.js';
 import { MockAiProvider } from './adapters/mock_provider.js';
 import { GroqAiProvider } from './adapters/groq_provider.js';
-import { computePayloadFingerprint } from './fingerprint.js';
+import { computeCompatiblePayloadFingerprints } from './fingerprint.js';
 import { AiBudgetGuard } from './budget_guard.js';
-import { resolvePreferredLanguage } from './business_profile.js';
 import {
   canonicalizeLanguage,
   checkSessionAndReplay,
@@ -117,20 +113,25 @@ export class AiOrchestrator {
 
     // 4. Compute deterministic payload fingerprint & pin UTC monthKey for atomic reservation/release
     const reservedMonthKey = getCurrentMonthKey(options?.now ?? new Date());
-    const payloadFingerprint = computePayloadFingerprint({
+    const fingerprintResult = computeCompatiblePayloadFingerprints({
       feedback: input.feedback,
       rating: input.rating,
       serviceIds: input.serviceIds,
       language: input.language,
     });
+    const payloadFingerprint = fingerprintResult.fingerprint;
 
-    // 5. Session validity and idempotency replay check (single indexed read, no locks)
+    // 5. Session validity and idempotency replay check (single indexed read, no locks).
+    // Replay eligibility uses the same shared feedback preparation pipeline as generation.
     const replayCheck = await checkSessionAndReplay(
       db,
       sessionId,
       input.clientDraftId,
       payloadFingerprint,
-      reservedMonthKey
+      reservedMonthKey,
+      fingerprintResult.acceptedFingerprints,
+      input.feedback,
+      requestedLanguage
     );
 
     if (replayCheck.isReplay) {
@@ -144,9 +145,24 @@ export class AiOrchestrator {
 
     const sessionContext = replayCheck.sessionContext!;
 
-    // Resolve the effective draft language: explicit customer request, else the business preference.
-    const canonicalLanguage =
-      requestedLanguage ?? resolvePreferredLanguage(sessionContext.preferredLanguage);
+    const returnInsufficientContext = async (): Promise<DraftGenerationResponseDTO> => {
+      await incrementTenantUsageCounter(
+        db,
+        sessionContext.tenantId,
+        reservedMonthKey,
+        'insufficient_context'
+      ).catch(() => {});
+      return {
+        status: 'insufficient_context',
+        draft: null,
+        generationsRemaining: sessionContext.generationsRemaining,
+        isReplay: false,
+      };
+    };
+
+    if (replayCheck.replaySuppressed) {
+      return returnInsufficientContext();
+    }
 
     // 5.1. Authoritative configured service validation
     const dbServices = await db
@@ -162,98 +178,38 @@ export class AiOrchestrator {
           eq(services.isActive, true),
           inArray(services.id, uniqueServiceIds)
         )
-      );
+      )
+      .orderBy(services.displayOrder, services.name);
 
     if (dbServices.length !== uniqueServiceIds.length) {
       throw new AiValidationError('One or more selected services are invalid or inactive for this location');
     }
     const authoritativeServiceNames = dbServices.map((s: any) => s.name);
 
-    // 5.2. Optional customer-written feedback handling
-    const rawFeedback = (input.feedback ?? '').trim();
-    let sanitizedExperience = '';
-
-    if (rawFeedback.length > 0) {
-      // Deterministic Instruction Sanitization (in-memory BEFORE lease reservation)
-      const sanitizationResult = DeterministicInstructionSanitizer.sanitize(
-        rawFeedback,
-        canonicalLanguage
-      );
-
-      if (
-        sanitizationResult.category === 'INSUFFICIENT_CONTEXT' ||
-        sanitizationResult.category === 'AMBIGUOUS' ||
-        !sanitizationResult.acceptedExperienceText
-      ) {
-        // Instruction-only, attack-only, or ambiguous inputs consume 0 quota and 0 leases
-        await incrementTenantUsageCounter(
-          db,
-          sessionContext.tenantId,
-          getCurrentMonthKey(),
-          'insufficient_context'
-        ).catch(() => {});
-        return {
-          status: 'insufficient_context',
-          draft: null,
-          generationsRemaining: sessionContext.generationsRemaining,
-          isReplay: false,
-        };
-      }
-
-      const acceptedExperience = sanitizationResult.acceptedExperienceText;
-
-      // Third-Party Allegation Guard (in-memory BEFORE lease reservation)
-      const allegationCheck = ThirdPartyAllegationGuard.check(acceptedExperience, {
+    // 5.2. Shared customer-written feedback preparation (in-memory BEFORE lease reservation):
+    // substantive input, sanitization, allegation policy, language-aware validation, and PII redaction.
+    const feedbackPreparation = prepareFeedbackForGeneration({
+      feedback: input.feedback,
+      requestedLanguage,
+      tenantPreferredLanguage: sessionContext.preferredLanguage,
+      targetContext: {
         tenantName: sessionContext.tenantName,
         locationName: sessionContext.locationName,
-      });
+      },
+    });
 
-      if (allegationCheck.isAllegationDetected) {
-        // Third-party smears consume 0 quota, 0 leases, and 0 provider calls
-        await incrementTenantUsageCounter(
-          db,
-          sessionContext.tenantId,
-          getCurrentMonthKey(),
-          'insufficient_context'
-        ).catch(() => {});
-        return {
-          status: 'insufficient_context',
-          draft: null,
-          generationsRemaining: sessionContext.generationsRemaining,
-          isReplay: false,
-        };
-      }
-
-      // Semantic input validation (in-memory on accepted experience BEFORE lease reservation)
-      const validationResult = MeaningfulInputValidator.validate(
-        acceptedExperience,
-        canonicalLanguage
-      );
-
-      if (!validationResult.isValid) {
-        if (validationResult.reasonCode === 'INPUT_TOO_LONG') {
-          throw new AiValidationError(validationResult.message);
-        }
-
-        // Semantic failures (spam, mash, low diversity) consume 0 quota and 0 leases
-        await incrementTenantUsageCounter(
-          db,
-          sessionContext.tenantId,
-          reservedMonthKey,
-          'insufficient_context'
-        ).catch(() => {});
-        return {
-          status: 'insufficient_context',
-          draft: null,
-          generationsRemaining: sessionContext.generationsRemaining,
-          isReplay: false,
-        };
-      }
-
-      // PII Redaction (strictly on accepted customer experience)
-      const redactionResult = PiiRedactor.redact(acceptedExperience);
-      sanitizedExperience = redactionResult.sanitizedText;
+    if (feedbackPreparation.outcome === 'validation_error') {
+      throw new AiValidationError(feedbackPreparation.message);
     }
+
+    if (feedbackPreparation.outcome === 'insufficient_context') {
+      // Instruction-only, attack-only, allegation, semantic-invalid, or PII-only
+      // inputs consume 0 quota and 0 leases.
+      return returnInsufficientContext();
+    }
+
+    const canonicalLanguage = feedbackPreparation.feedback.effectiveLanguage;
+    const sanitizedExperience = feedbackPreparation.feedback.sanitizedExperience;
 
     // 8. Build and validate the final prompt BEFORE reserving session/monthly quota or
     // global provider budget. Oversized payloads must not consume any quota, lease, or
@@ -279,8 +235,7 @@ export class AiOrchestrator {
       language: canonicalLanguage,
     });
 
-    const promptCharLength = PromptEngine.getPromptCharacterCount(promptMessages);
-    if (promptCharLength > MAX_PROMPT_CHAR_LENGTH) {
+    if (!PromptEngine.isPromptSizeWithinLimit(promptMessages)) {
       throw new AiValidationError(
         `Selected services and feedback produce too much AI context (maximum ${MAX_PROMPT_CHAR_LENGTH} characters). Please select fewer services or shorten your feedback.`
       );
@@ -341,6 +296,30 @@ export class AiOrchestrator {
           temperature: 0.8,
           signal: controller.signal,
         });
+      } catch (providerErr) {
+        // Preserve the configured provider name as safe log metadata without changing the
+        // thrown error type/message or serializing raw provider output.
+        const providerName = (provider as { providerName?: unknown }).providerName;
+        if (
+          typeof providerName === 'string' &&
+          providerName.trim().length > 0 &&
+          providerErr !== null &&
+          (typeof providerErr === 'object' || typeof providerErr === 'function')
+        ) {
+          try {
+            const existing = (providerErr as { providerName?: unknown }).providerName;
+            if (typeof existing !== 'string') {
+              Object.defineProperty(providerErr, 'providerName', {
+                value: providerName.trim(),
+                enumerable: false,
+                configurable: true,
+              });
+            }
+          } catch {
+            // Best-effort metadata enrichment; safe logging still omits raw payloads.
+          }
+        }
+        throw providerErr;
       } finally {
         clearTimeout(timer);
       }
