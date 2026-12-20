@@ -7,6 +7,10 @@ import {
   BrandVoices,
   BusinessAiProfileLimits,
 } from '../constants/index.js';
+import {
+  countUnicodeCodePoints,
+  normalizeAiProfileText,
+} from '../utils/ai_profile.js';
 
 export const TenantPlanEnum = z.enum(['pilot_free', 'managed_basic', 'managed_pro', 'custom']);
 export const SubscriptionStatusEnum = z.enum(['trialing', 'active', 'past_due', 'suspended']);
@@ -29,41 +33,40 @@ export const BrandVoiceEnum = z.enum([
  */
 export const PreferredLanguageSchema = LanguageTagSchema;
 
-const BusinessCategorySchema = z
-  .string()
-  .trim()
-  .max(BusinessAiProfileLimits.CATEGORY, {
-    message: 'Business category cannot exceed 80 characters',
-  })
-  .optional()
-  .nullable();
+/**
+ * Normalizes profile text (NFC, control/invisible-char cleanup, whitespace collapse) before
+ * enforcing the final length limit in Unicode code points. This matches the sanitizer and
+ * PostgreSQL VARCHAR(n) character limits, so NFC expansion cannot slip past validation and
+ * combining/emoji text is not mis-counted by UTF-16 code units.
+ */
+function createAiProfileTextSchema(maxLength: number, message: string) {
+  return z
+    .string()
+    .transform((value) => normalizeAiProfileText(value))
+    .refine((value) => countUnicodeCodePoints(value) <= maxLength, { message })
+    .nullable()
+    .optional();
+}
 
-const BusinessDescriptionSchema = z
-  .string()
-  .trim()
-  .max(BusinessAiProfileLimits.DESCRIPTION, {
-    message: 'Business description cannot exceed 500 characters',
-  })
-  .optional()
-  .nullable();
+const BusinessCategorySchema = createAiProfileTextSchema(
+  BusinessAiProfileLimits.CATEGORY,
+  'Business category cannot exceed 80 characters'
+);
 
-const CustomAiInstructionsSchema = z
-  .string()
-  .trim()
-  .max(BusinessAiProfileLimits.CUSTOM_INSTRUCTIONS, {
-    message: 'Custom AI instructions cannot exceed 1000 characters',
-  })
-  .optional()
-  .nullable();
+const BusinessDescriptionSchema = createAiProfileTextSchema(
+  BusinessAiProfileLimits.DESCRIPTION,
+  'Business description cannot exceed 500 characters'
+);
 
-const RestrictedClaimsSchema = z
-  .string()
-  .trim()
-  .max(BusinessAiProfileLimits.RESTRICTED_CLAIMS, {
-    message: 'Restricted claims cannot exceed 1000 characters',
-  })
-  .optional()
-  .nullable();
+const CustomAiInstructionsSchema = createAiProfileTextSchema(
+  BusinessAiProfileLimits.CUSTOM_INSTRUCTIONS,
+  'Custom AI instructions cannot exceed 1000 characters'
+);
+
+const RestrictedClaimsSchema = createAiProfileTextSchema(
+  BusinessAiProfileLimits.RESTRICTED_CLAIMS,
+  'Restricted claims cannot exceed 1000 characters'
+);
 
 export const CreateTenantSchema = z
   .object({
