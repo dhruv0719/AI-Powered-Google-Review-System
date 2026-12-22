@@ -133,6 +133,8 @@ export interface ApiErrorEnvelope {
     message: string;
     details?: Array<{ field?: string; issue: string }>;
     requestId?: string;
+    /** Safe positive retry delay in seconds for temporary availability failures. */
+    retryAfterSeconds?: number;
   };
 }
 
