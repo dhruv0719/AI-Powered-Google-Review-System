@@ -19,13 +19,13 @@ QR code (qr_campaigns.code)
   -> ephemeral_sessions row (tenant_id, location_id, campaign_id, issued_code)
   -> tenant AI profile (category, description, brand voice, language, custom guidance, restricted claims)
   -> active services filtered by (tenant_id, location_id, is_active)
-  -> validated substantive customer feedback + rating
-  -> shared prompt builder -> Groq (or configured provider) -> output guardrails
+  -> rating + selected services + optional customer-written feedback (explicit no-feedback state when omitted/empty/whitespace)
+  -> shared prompt builder -> Groq (or configured provider) -> deterministic output guardrails
 ```
 
 The session row is created by `POST /api/v1/public/qr/:code/sessions` and stores the
 trusted `tenant_id`, `location_id`, and `campaign_id`. The generate-draft route only
-accepts the opaque session cookie plus `clientDraftId`, `feedback`, `rating`,
+accepts the opaque session cookie plus `clientDraftId`, optional `feedback`, `rating`,
 `serviceIds`, and an optional `language`. Business identity, category, description,
 brand voice, custom instructions, and restricted claims are **never accepted from the
 browser**.
@@ -103,7 +103,9 @@ user payload now contains:
 }
 ```
 
-The system instruction was extended with a business-context section that states:
+`customer_feedback` is `null` when the customer supplied no written feedback (omitted,
+`null`, empty, or whitespace-only input). No placeholder text is inserted. The system
+instruction was extended with a business-context section that states:
 
 - Business metadata may shape vocabulary but is not evidence of an experience.
 - The review must be written in `preferred_language`.
@@ -113,11 +115,17 @@ The system instruction was extended with a business-context section that states:
 - `restricted_claims` must never be stated; configured phrases are also checked
   deterministically after generation (see below).
 - Services beyond `selected_services` must never be invented.
+- When `customer_feedback` is `null`, the draft may use only the rating sentiment,
+  every selected service, `business_name`, and `location_name` (when appropriate); it
+  must not invent staff behavior, cleanliness, waiting time, outcomes, pain, pricing,
+  facilities, guarantees, recommendations, or other unreported experiences.
+- When feedback is present, it may be paraphrased but no new factual claims may be
+  added, and sentiment must remain consistent with the rating.
 
 All pre-existing safety rules remain intact: rating/sentiment preservation, factual
 restraint (no invented staff, price, speed, warranty, discount, or first-hand
-observations), no advertisements, instruction-injection handling, PII redaction, output
-validation, quotas, leases, replay/idempotency, and rate limiting.
+observations), no advertisements, instruction-injection handling, PII redaction,
+deterministic grounding validation, quotas, leases, replay/idempotency, and rate limiting.
 
 ### Prompt size measurement and ordering
 
@@ -297,14 +305,20 @@ key exists.
 `instruction_sanitizer.test.ts`, and `ai_pii_redactor.test.ts` unit-test the shared
 substantive-content helper, PII-placeholder detection, empty-input rejection, combining
 marks and Indic scripts, and meaningful text containing PII.
-`apps/backend/tests/ai_orchestrator.test.ts` and `public_ai_draft.test.ts` add
-orchestrator and public-route regressions for U+200B, other invisible formatting
-characters, punctuation-only, symbol/emoji-only, PII-only email/phone/card/ID, and
-redaction-placeholder-only feedback, asserting `insufficient_context`, `draft: null`,
-unchanged `generationsRemaining`, `isReplay: false`, no provider/budget/lease/quota/
-reservation/draft persistence, and no `draftsGenerated` analytics increment (only
-`insufficient_context`). They also verify acceptance of short English, Gujarati, and
-Hindi feedback, ordinary feedback, and meaningful text containing PII.
+`apps/backend/tests/ai_orchestrator.test.ts` and `public_ai_draft.test.ts` cover both
+generation paths: omitted, `null`, empty, and whitespace-only feedback are accepted as
+explicit no-feedback requests (with identical-draft replay across empty representations);
+non-empty invisible-only (e.g., U+200B), punctuation/symbol/emoji-only, PII-only
+email/phone/card/ID, and redaction-placeholder-only feedback still return
+`insufficient_context`, `draft: null`, unchanged `generationsRemaining`,
+`isReplay: false`, with no provider/budget/lease/quota/reservation/draft persistence and
+no `draftsGenerated` analytics increment (only `insufficient_context`). They also verify
+acceptance of short English, Gujarati, and Hindi feedback, ordinary feedback, and
+meaningful text containing PII.
+`apps/backend/tests/ai_grounding_guard.test.ts` covers deterministic unsupported-claim
+detection, missing-selected-service rejection, direct reported-term allowance,
+case/whitespace-normalized service matching, protected business/location/service names,
+meaningful-feedback paraphrase acceptance, and sentiment-inversion precedence.
 `apps/backend/tests/ai_prompt_engine.test.ts`,
 `ai_output_validator.test.ts`, `ai_budget_guard.test.ts`,
 `ai_business_profile.test.ts`, `groq_provider.test.ts`, `ai_error_logging.test.ts`, and
@@ -317,48 +331,77 @@ quotes/backslashes, control characters with a substantive character, Unicode/
 supplementary characters, exact-limit and one-over boundaries) and proves rejection
 happens before lease, quota, or budget consumption.
 
-## Substantive-feedback enforcement (AC-AI-003)
+## Optional-feedback and grounding enforcement (AC-AI-003)
 
-`apps/backend/src/ai/substantive_feedback.ts` provides the shared check used by the
-orchestrator, sanitizer, and validator. `normalizeForSubstantiveCheck` NFC-normalizes a
-check-only copy, removes Unicode formatting/invisible controls (`\p{Cf}`, including
-U+200B, word joiner, bidi controls, BOM, and soft hyphen), and removes the PII-redaction
-placeholders exported from `pii_redactor.ts`. Feedback is substantive only when that
-copy contains a Unicode letter or number (`[\p{L}\p{N}]`). Combining marks are preserved
-for the substantive check, so Gujarati, Hindi, and other combining-script text remains
-valid, and no blanket 10-character or 10-grapheme minimum is imposed.
+`apps/backend/src/ai/feedback_preparation.ts` is the authoritative shared preparation
+pipeline for both normal generation and idempotent replay. Omitted, `null`, empty, and
+whitespace-only feedback produce an explicit ready no-written-feedback state
+(`writtenFeedback: null`) rather than a placeholder or an `insufficient_context` result.
+For non-empty feedback, the pipeline applies the shared substantive-content check,
+instruction sanitization, the third-party allegation guard, language-aware meaningful-input
+validation, PII redaction, and a post-redaction substantive-content check.
 
-The guard is applied to raw feedback, sanitized output, validator results
-(`MeaningfulInputValidator.validate('')` now returns `NON_SUBSTANTIVE_INPUT`), and the
-post-PII-redaction text. Effectively empty feedback—empty, whitespace-only,
-invisible-only, punctuation/symbol/emoji-only, sanitization-emptied, PII-only, or
-redaction-placeholder-only—returns HTTP 200 `insufficient_context` with `draft: null`,
-unchanged `generationsRemaining`, and `isReplay: false` for a new request. It increments
-the monthly `insufficient_context` counter via the request's `reservedMonthKey` and
-occurs before any session lease, tenant quota reservation, global budget acquisition,
-provider call, or draft persistence. Meaningful feedback containing PII remains
-accepted: the PII is redacted before provider transmission and the provider prompt
-contains only placeholders (never the raw PII). Raw feedback is never logged.
+`apps/backend/src/ai/substantive_feedback.ts` provides the shared content check.
+`normalizeForSubstantiveCheck` NFC-normalizes a check-only copy, removes Unicode
+formatting/invisible controls (`\p{Cf}`, including U+200B, word joiner, bidi controls,
+BOM, and soft hyphen), and removes the PII-redaction placeholders exported from
+`pii_redactor.ts`. Non-empty feedback is substantive only when that copy contains a
+Unicode letter or number (`[\p{L}\p{N}]`). Combining marks are preserved, so Gujarati,
+Hindi, and other combining-script text remains valid, and no blanket character or word
+minimum is imposed.
+
+Non-empty but effectively meaningless feedback—sanitization-emptied, invisible-only,
+punctuation/symbol/emoji-only, PII-only, or redaction-placeholder-only—returns HTTP 200
+`insufficient_context` with `draft: null`, unchanged `generationsRemaining`, and
+`isReplay: false` for a new request. It increments the monthly `insufficient_context`
+counter via the request's `reservedMonthKey` and occurs before any session lease, tenant
+quota reservation, global budget acquisition, provider call, or draft persistence.
+Meaningful feedback containing PII remains accepted: PII is redacted before provider
+transmission and the prompt contains only placeholders. Raw feedback is never logged.
+Replay validation uses the same shared preparation pipeline; replay is suppressed for
+invalid feedback so a stored draft cannot be replayed from an invalid retry.
+
+`apps/backend/src/ai/grounding_guard.ts` adds deterministic factual grounding after the
+existing output guardrails:
+- For no-written-feedback drafts, every selected service must appear (case-insensitive,
+  whitespace-normalized) or validation returns `MISSING_SELECTED_SERVICE`.
+- Category-neutral claim lexicons detect unreported staff/doctor behavior, cleanliness,
+  waiting time, outcomes, pain, pricing, facilities, guarantees, recommendations,
+  comfort, and scheduling claims; with no written feedback any such claim returns
+  `UNSUPPORTED_CLAIM_DETECTED`.
+- With meaningful written feedback, a paraphrased draft is accepted when the claim
+  category is grounded in the source or the exact quality term was directly reported by
+  the customer; new factual claims are rejected. Verified business, location, and
+  selected-service names are stripped before lexicon matching so names are not treated as
+  claims.
+- Numeric/unit grounding runs before sentiment checks, and deterministic grounding runs
+  after them so legacy sentiment reason codes remain first. Restricted-claim checks,
+  PII redaction, prompt-size preflight, quotas, leases, and atomic reservations remain in
+  place.
 
 Selected-service resolution in the orchestrator and public routes uses
 `.orderBy(services.displayOrder, services.name)`. Private-feedback selected-service
-snapshot insertion preserves that order without adding a third tie-breaker.
+snapshot insertion preserves that order without adding a third tie-breaker. The public
+customer UI labels rating and services as required and written feedback as optional, and
+its selection hint shows `Select up to min(20, available active services)` rather than
+the global maximum alone.
 
 ## Policy alignment status (December 2026)
 
 `docs/architecture/OPEN_DECISIONS.md` (Decision 2) and `docs/ACCEPTANCE_CRITERIA.md`
-(AC-AI-003) prohibit generating review text from rating/service selections alone. The
-runtime, prompt, and tests now enforce that principle for all effectively empty feedback
-classes described above: missing, empty, whitespace-only, sanitization-emptied,
-invisible-only, punctuation/symbol/emoji-only, and PII-only or redaction-placeholder-only
-feedback returns `insufficient_context` with `draft: null`, makes no provider call, and
-consumes no quota, lease, or budget. Meaningful short non-empty feedback (for example
-`"Great!"`, `"Good food"`, `"સરસ!"`, or `"बढ़िया!"`) remains accepted; the older
-10-grapheme minimum heuristic is superseded by the substantive-content rule, not
-enforced as a blanket minimum.
+(AC-AI-003) allow no-written-feedback drafting from rating and selected services with
+optional written feedback, under strict deterministic grounding. The runtime, prompt,
+and tests enforce that:
+- omitted, `null`, empty, or whitespace-only feedback is an explicit no-feedback state;
+- no-feedback drafts may use only rating sentiment, every selected service, and verified
+  business/location names, with unsupported claims and missing services rejected;
+- non-empty invisible-only, punctuation/symbol/emoji-only, sanitization-emptied, or
+  PII-only/placeholder-only feedback returns `insufficient_context` with `draft: null`,
+  no provider call, and no quota, lease, or budget consumption;
+- meaningful short feedback (for example `"Great!"`, `"Good food"`, `"સરસ!"`, or
+  `"बढ़िया!"`) remains accepted without an arbitrary minimum length.
 
-This closes the observed AC-AI-003 enforcement gap pending independent audit; it is not a
-staging or public-launch approval. `ENABLE_AI_ASSISTANT` remains the operational kill
-switch, no claim is made that AI-assisted drafting is automatically Google-policy
-compliant, and public Google-review use remains blocked until the policy/legal assessment
-in `docs/BUSINESS_RULES.md` is completed.
+This implementation is not a staging or public-launch approval. `ENABLE_AI_ASSISTANT`
+remains the operational kill switch, no claim is made that AI-assisted drafting is
+automatically Google-policy compliant, and public Google-review use remains blocked until
+the policy/legal assessment in `docs/BUSINESS_RULES.md` is completed.

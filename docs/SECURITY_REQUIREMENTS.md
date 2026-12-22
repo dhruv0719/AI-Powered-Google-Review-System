@@ -32,7 +32,7 @@
 | Business configuration | Business-confidential | Restrict to authorized owner; public endpoint returns approved subset only. |
 | Google review URL | Public business configuration | Validate and protect against unsafe URL handling. |
 | Service/category catalogue | Public business configuration | Validate owner edits; serve active entries only. |
-| Customer-written feedback (required for AI drafting; optional for the overall flow) | Customer content | Transient processing only by default; redact from logs/traces; disclose AI processing. |
+| Customer-written feedback (optional for the overall flow and AI drafting; when non-empty, processed only if meaningful) | Customer content | Transient processing only by default; redact from logs/traces; disclose AI processing. |
 | Generated draft | Customer content | Transient processing only by default; do not persist by default. |
 | Aggregate usage metrics | Operational/business data | Store only necessary aggregates; define access and retention. |
 | IP/session/rate-limit signals | Potentially identifying metadata | Minimize, protect, restrict purpose, and expire. |

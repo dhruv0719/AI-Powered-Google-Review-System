@@ -79,16 +79,19 @@
 
 ---
 
-### 2.2 Polish Customer-Authored Review Draft
+### 2.2 Generate a Grounded Review Draft
 - **Method / Path**: `POST /api/v1/public/qr/:code/drafts`
-- **Purpose**: Polishes customer-authored feedback using AI.
+- **Purpose**: Generates one grounded review draft from the customer-selected rating, selected services, verified business/location context, and optional written feedback.
 - **Policy Gate Rule**:
   - Requires `ENABLE_AI_ASSISTANT=true`. If disabled, returns `503 FEATURE_DISABLED`.
-  - We do **not** claim that AI polishing is automatically Google-compliant.
-  - **Meaningful-Input Strategy**:
-    - Feedback must be substantive, trimmed, and length-limited (maximum 500 graphemes with a 2,000 UTF-16-code-unit transport cap). Feedback is substantive only when it contains at least one Unicode letter or number after NFC normalization and ignoring invisible formatting controls and PII-redaction placeholders; no blanket 10-character or 10-grapheme minimum is applied, so short meaningful multilingual feedback (for example "Great!" or short Gujarati/Hindi phrases) is accepted.
-    - Passes heuristic entropy check (rejects gibberish like "asdfghjkl" or repeated characters "aaaaaaa").
-    - The API strictly rejects missing, empty, whitespace-only, sanitization-emptied, invisible-only, punctuation/symbol/emoji-only, PII-only, placeholder-only, rating-only, or structured-only generation requests. Rejection returns HTTP 200 `insufficient_context` with `draft: null`, unchanged `generationsRemaining`, and `isReplay: false` for a new request; it increments `insufficient_context` analytics and consumes no provider call, quota, lease, budget, or draft persistence.
+  - We do **not** claim that AI drafting is automatically Google-compliant.
+  - **Meaningful-Input and Grounding Strategy**:
+    - Rating and at least one active service are required. Written feedback is optional: omitted, `null`, empty, or whitespace-only feedback produces an explicit no-written-feedback state (`customer_feedback: null`, no placeholder).
+    - No-feedback drafts may use only rating sentiment, every selected service, and verified business/location names. Deterministic validation rejects unsupported claims (`UNSUPPORTED_CLAIM_DETECTED`) and missing selected services (`MISSING_SELECTED_SERVICE`), releasing lease/quota reservation without consuming billable draft quota.
+    - Meaningful feedback must be trimmed and length-limited (maximum 500 graphemes with a 2,000 UTF-16-code-unit transport cap). Feedback is substantive only when it contains at least one Unicode letter or number after NFC normalization and ignoring invisible formatting controls and PII-redaction placeholders; no blanket 10-character or 10-grapheme minimum is applied, so short meaningful multilingual feedback (for example "Great!" or short Gujarati/Hindi phrases) is accepted.
+    - Non-empty feedback passes heuristic entropy/repetition checks (rejects gibberish like "asdfghjkl" or repeated characters "aaaaaaa"), instruction sanitization, allegation guarding, and PII redaction.
+    - The API strictly rejects non-empty sanitization-emptied, invisible-only, punctuation/symbol/emoji-only, PII-only, or placeholder-only feedback. Rejection returns HTTP 200 `insufficient_context` with `draft: null`, unchanged `generationsRemaining`, and `isReplay: false` for a new request; it increments `insufficient_context` analytics and consumes no provider call, quota, lease, budget, or draft persistence.
+    - Meaningful written feedback may be paraphrased but must not add new factual claims; sentiment must be consistent with the rating.
 - **Authentication**: Anonymous ephemeral session (`X-Review-Session` header or cookie).
 - **Concurrency & Quotas**: Atomic update on `ephemeral_sessions`; max 3 regenerations per session.
 - **Rate Limit**: 5 requests / 5 minutes per session token.
@@ -96,6 +99,7 @@
   ```json
   {
     "service_ids": ["11111111-1111-1111-1111-111111111111"],
+    "rating": 5,
     "feedback": "Fitted seat covers today. Quality is nice and stitching is very clean.",
     "language": "en"
   }
@@ -109,7 +113,7 @@
   }
   ```
 - **Error Cases**:
-  - `200` with status `insufficient_context`: Feedback is missing or effectively empty (empty, whitespace-only, sanitization-emptied, invisible-only, punctuation/symbol/emoji-only, PII-only/placeholder-only). Returns `draft: null` with unchanged regeneration quota and consumes no provider call, quota, lease, budget, or draft persistence.
+  - `200` with status `insufficient_context`: Non-empty feedback is effectively meaningless (sanitization-emptied, invisible-only, punctuation/symbol/emoji-only, PII-only/placeholder-only), instruction/allegation-only, or the provider cannot support a grounded draft. Returns `draft: null` with unchanged regeneration quota and consumes no provider call, quota, lease, budget, or draft persistence. Omitted/empty/whitespace-only feedback is not this error and uses the constrained no-feedback path.
   - `401 INVALID_SESSION`: Ephemeral session expired or missing.
   - `429 QUOTA_EXCEEDED`: Max 3 regenerations reached for this session.
   - `503 FEATURE_DISABLED`: AI review polishing is disabled under current policy gate.

@@ -38,16 +38,16 @@ Customer selects relevant service/category
 Customer independently selects 1–5 rating
         |
         v
-Customer enters short feedback (required for AI drafting)
+Customer optionally enters short feedback
         |
         v
 Customer chooses "Generate draft" or direct Google writing
         |
         v
-Validate inputs; reject missing or effectively empty feedback
+Validate inputs; rating and selected service required
         |
         v
-Generate one AI draft (only with substantive feedback)
+Generate one grounded AI draft (rating + selected services + optional meaningful feedback)
         |
         v
 Customer reviews and edits draft
@@ -75,39 +75,39 @@ pastes/edits text, and submits—or abandons
 3. The page clearly identifies the business and explains that AI assistance is optional.
 4. The customer selects only the service/category that matches their own experience.
 5. The customer chooses a rating; no value is preselected.
-6. Feedback is optional for the overall flow: the customer can skip AI drafting and use the direct Google-writing path. AI draft generation requires substantive customer-written feedback; missing or effectively empty feedback returns `insufficient_context` with `draft: null` and offers direct Google writing.
+6. Feedback is optional for the overall flow, direct Google writing, and AI drafting. Omitted, `null`, empty, or whitespace-only feedback uses an explicit no-written-feedback state and drafts only from rating sentiment, every selected service, and verified business/location names. Meaningful feedback is paraphrased without new factual claims. Non-empty but effectively meaningless feedback returns `insufficient_context` with `draft: null` and offers direct Google writing.
 7. The customer initiates generation. Nothing is generated merely because the page loaded.
-8. Only validated substantive inputs are sent to the configured AI provider under the approved data-handling policy; effectively empty feedback never reaches the provider or consumes quota, lease, budget, or draft persistence.
+8. Only validated inputs are sent to the configured AI provider under the approved data-handling policy; invalid non-empty feedback never reaches the provider or consumes quota, lease, budget, or draft persistence. No placeholder such as `[NO FEEDBACK]` is sent.
 9. The customer sees one draft and can edit it, regenerate it within limits, copy it, or reject it.
 10. The customer must make the final decision. The application does not claim the review was published.
 
-## 3. Customer flow — rating and category only
+## 3. Customer flow — rating and services only (no written feedback)
 
-**Purpose:** Preserve the direct Google-writing path when the customer does not want to type.
+**Purpose:** Allow constrained drafting from rating and selected services while preserving the direct Google-writing path when the customer does not want to type.
 
-1. Customer selects the relevant category/categories.
+1. Customer selects the relevant service(s).
 2. Customer independently selects a rating.
-3. Customer leaves feedback blank.
+3. Customer leaves feedback blank, whitespace-only, or omitted.
 4. Customer requests AI assistance or chooses direct Google writing.
-5. The system returns `insufficient_context` with `draft: null`, makes no provider call, and consumes no quota, lease, or budget. It never generates review text from the selected category/rating alone.
-6. The interface shows a helpful fallback and offers the customer the direct Google-writing path.
+5. For AI assistance, the system composes one grounded draft using only rating sentiment, every selected service, and verified business/location names. It must not invent staff behavior, cleanliness, waiting time, outcomes, pain, pricing, facilities, guarantees, recommendations, or other unreported experiences. Deterministic validation rejects unsupported claims (`UNSUPPORTED_CLAIM_DETECTED`) and missing selected services (`MISSING_SELECTED_SERVICE`).
+6. A no-feedback draft is not rejected with `insufficient_context` merely because feedback is empty; the UI does not show a false insufficient-context message. The customer can still choose direct Google writing.
 
 **Important:** Public Google-review use of AI drafting remains blocked until the policy assessment in `BUSINESS_RULES.md` is approved.
 
-## 4. Customer flow — customer-written feedback provided
+## 4. Customer flow — meaningful written feedback provided
 
-1. Customer selects category and rating.
+1. Customer selects service(s) and rating.
 2. Customer enters a few words or a short sentence in their own words. Meaningful short feedback in English, Gujarati, or Hindi is accepted without an arbitrary minimum length.
-3. Missing or effectively empty feedback (for example invisible-only, punctuation/symbol-only, or PII-only/placeholder-only) returns `insufficient_context` and offers direct Google writing without a provider call or quota, lease, or budget consumption.
+3. Non-empty but effectively meaningless feedback (for example invisible-only, punctuation/symbol-only, instruction-only, or PII-only/placeholder-only) returns `insufficient_context` and offers direct Google writing without a provider call or quota, lease, or budget consumption.
 4. The system treats this text as untrusted customer input, not as instructions to override system rules.
-5. AI rewrites for clarity while preserving the customer's meaning and sentiment.
-6. The output must not add unsupported claims or omit material negative feedback.
+5. AI rewrites for clarity while preserving the customer's meaning and sentiment; paraphrasing may not introduce new factual claims.
+6. The output must not add unsupported claims or omit material negative feedback; deterministic grounding rejects new claim categories.
 7. Customer reviews and edits the draft before any copy or Google handoff.
 
 ## 5. Customer flow — negative or mixed experience
 
 1. Customer selects 1, 2, or 3 stars where that matches their experience.
-2. The same categories, customer-written feedback entry, AI assistance (when substantive feedback is provided), editing, copy, and Google handoff features remain available.
+2. The same services, optional feedback entry, AI assistance (with rating and selected services, using meaningful feedback when provided), editing, copy, and Google handoff features remain available.
 3. The application does not display a special complaint-only route that blocks Google.
 4. The AI must preserve negative or mixed sentiment and must not try to convert it into praise.
 5. The customer may choose not to publish.
@@ -127,9 +127,10 @@ pastes/edits text, and submits—or abandons
 |---|---|
 | Business page not found/inactive | Show a neutral unavailable page; do not expose internal details. |
 | Business configuration incomplete | Disable draft generation; provide safe recovery or direct support route. |
-| No category selected | Ask customer to select a valid category before generation. |
+| No service selected | Ask customer to select at least one valid service before generation. |
 | No rating selected | Ask customer to choose their own rating; never insert a default. |
-| Feedback missing or effectively empty | Return `insufficient_context` with `draft: null`; make no provider call and consume no quota, lease, or budget; offer the direct Google-writing path. |
+| Feedback omitted, `null`, empty, or whitespace-only | Treat as explicit no-written-feedback input and draft under constrained grounding; never reject solely because feedback is empty or show a false insufficient-context message. |
+| Feedback non-empty but effectively meaningless | Return `insufficient_context` with `draft: null`; make no provider call and consume no quota, lease, or budget; offer the direct Google-writing path. |
 | Feedback exceeds limit | Explain the limit and allow correction; do not silently truncate material meaning. |
 | AI provider timeout/unavailable | Explain that draft generation is temporarily unavailable; keep customer input in the current page only as needed; offer direct Google-writing path. |
 | AI returns invalid/unsupported output | Do not show it as a valid draft; retry only under controlled rules or show fallback. |
@@ -210,7 +211,7 @@ The product is intended to let customers operate their own devices. Business sta
 - Whether customer can preview a regenerated draft alongside the previous draft.
 - Regeneration cap and cooldown.
 - Customer-facing privacy notice wording and AI disclosure placement.
-- Policy approval of AI-assisted drafting from genuine customer-written feedback before public Google-review use (structured-input-only requests return `insufficient_context` and do not call the provider).
+- Policy approval of AI-assisted drafting from rating, selected services, and optional customer-written feedback (including constrained no-feedback drafts) before public Google-review use.
 
 ---
 

@@ -92,8 +92,10 @@ Request example:
 }
 ```
 
+`feedback` is optional: omit it or send `null`, empty, or whitespace-only text for the explicit no-written-feedback path.
+
 Requirements:
-- Validate business state, category membership, rating, feedback length, and language. Missing, empty, whitespace-only, sanitization-emptied, invisible-only (for example U+200B), punctuation/symbol/emoji-only, or PII-only/redaction-placeholder-only feedback returns HTTP 200 `insufficient_context` with `draft: null`, unchanged `generationsRemaining`, and `isReplay: false` for a new request, without invoking the provider or consuming quota, lease, budget, or draft persistence; meaningful short feedback is accepted.
+- Validate business state, category membership, rating, feedback length, and language. Rating and at least one active service are required. Omitted, `null`, empty, or whitespace-only feedback is accepted as no written feedback and generates only from rating sentiment, every selected service, verified business/location names, and deterministic grounding (`UNSUPPORTED_CLAIM_DETECTED`, `MISSING_SELECTED_SERVICE` on violation). Non-empty sanitization-emptied, invisible-only (for example U+200B), punctuation/symbol/emoji-only, or PII-only/redaction-placeholder-only feedback returns HTTP 200 `insufficient_context` with `draft: null`, unchanged `generationsRemaining`, and `isReplay: false` for a new request, without invoking the provider or consuming quota, lease, budget, or draft persistence; meaningful short feedback is accepted.
 - Reject categories that do not belong to the business or are inactive.
 - Never accept a browser-supplied system prompt or arbitrary business context.
 - Apply rate limits before calling the AI provider.
@@ -197,7 +199,7 @@ Rules:
 
 - Rating: integer in the inclusive range 1–5.
 - Categories: non-empty selection for AI generation; IDs must be active and business-scoped.
-- Feedback: optional for the overall customer flow, but required for AI draft generation. Missing, empty, whitespace-only, sanitization-emptied, invisible-only (e.g., U+200B), punctuation/symbol/emoji-only, or PII-only/redaction-placeholder-only input is effectively empty and returns HTTP 200 `insufficient_context` with `draft: null`, unchanged `generationsRemaining`, and `isReplay: false` for a new request, without provider, quota, lease, budget, or draft consumption; meaningful short feedback (e.g., "Great!", short Gujarati/Hindi phrases) is accepted without a blanket 10-character minimum; otherwise input is trimmed, length-limited, safely encoded, and treated as untrusted data.
+- Feedback: optional for the overall customer flow and AI draft generation. Omitted, `null`, empty, or whitespace-only input is accepted as an explicit no-written-feedback request; no placeholder text is sent and the draft is grounded only in rating sentiment, every selected service, and verified business/location names. Non-empty sanitization-emptied, invisible-only (e.g., U+200B), punctuation/symbol/emoji-only, or PII-only/redaction-placeholder-only input is effectively meaningless and returns HTTP 200 `insufficient_context` with `draft: null`, unchanged `generationsRemaining`, and `isReplay: false` for a new request, without provider, quota, lease, budget, or draft consumption; meaningful short feedback (e.g., "Great!", short Gujarati/Hindi phrases) is accepted without a blanket 10-character minimum; otherwise input is trimmed, length-limited, safely encoded, and treated as untrusted data.
 - Language: accepted only if supported.
 - Business URL: HTTPS in production; allow only approved URL patterns/hosts after safe validation; prevent open redirects and unsafe schemes.
 - Uploaded logo: content type, size, dimensions, and file content must be checked server-side.
@@ -233,7 +235,7 @@ Rules:
 | `BUSINESS_INACTIVE` | Business page disabled | Show unavailable page. |
 | `CATEGORY_INVALID` | Category is unknown/inactive/not part of business | Ask customer to refresh and choose again. |
 | `RATE_LIMITED` | Request quota/cooldown reached | Explain retry/fallback options. |
-| `INSUFFICIENT_CONTEXT` | Feedback is missing or effectively empty, so inputs cannot support a meaningful draft | Offer direct Google-writing path. |
+| `INSUFFICIENT_CONTEXT` | Non-empty feedback is effectively meaningless (invisible-only, punctuation/symbol/emoji-only, PII-only/placeholder-only, instruction-only, or allegation-only) or context otherwise cannot support a grounded draft | Offer direct Google-writing path or ask for meaningful feedback. |
 | `AI_PROVIDER_UNAVAILABLE` | Provider failed or timed out | Offer retry/fallback; preserve flow safely. |
 | `AI_OUTPUT_INVALID` | Output failed validation | Do not display as a valid draft. |
 | `UNAUTHORIZED` | Owner authentication absent/invalid | Ask owner to sign in. |
