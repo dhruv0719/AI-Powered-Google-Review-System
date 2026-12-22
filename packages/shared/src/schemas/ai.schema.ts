@@ -10,8 +10,8 @@ export const DraftGenerationRequestSchema = z.object({
   feedback: z
     .string()
     .max(2000, { message: 'Feedback payload exceeds maximum allowed size' })
-    .optional()
-    .default(''),
+    .nullish()
+    .transform((value) => value ?? ''),
   rating: z
     .number({ message: 'Experience rating is required' })
     .int({ message: 'Rating must be an integer' })
