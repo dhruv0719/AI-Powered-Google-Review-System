@@ -83,6 +83,7 @@ export function AiDraftAssistant({
   const [ratingValidationError, setRatingValidationError] = useState<string | null>(null);
   const [serviceValidationError, setServiceValidationError] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [errorCategory, setErrorCategory] = useState<string | null>(null);
   const [isRetryable, setIsRetryable] = useState(false);
   const [isSessionExpired, setIsSessionExpired] = useState(false);
   const [isRenewingSession, setIsRenewingSession] = useState(false);
@@ -136,8 +137,27 @@ export function AiDraftAssistant({
     onGeneratingChangeRef.current = onGeneratingChange;
   }, [onGeneratingChange]);
 
-  // Rate-limiting cooldown timer
+  // Retry cooldown timer (rate limits and provider Retry-After guidance)
   const rateLimitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearRetryCooldown = () => {
+    if (rateLimitTimerRef.current) {
+      clearTimeout(rateLimitTimerRef.current);
+      rateLimitTimerRef.current = null;
+    }
+    setIsRateLimitedCooldown(false);
+  };
+
+  const startRetryCooldown = (seconds: number) => {
+    if (rateLimitTimerRef.current) {
+      clearTimeout(rateLimitTimerRef.current);
+    }
+    setIsRateLimitedCooldown(true);
+    rateLimitTimerRef.current = setTimeout(() => {
+      setIsRateLimitedCooldown(false);
+      rateLimitTimerRef.current = null;
+    }, Math.max(1, Math.ceil(seconds)) * 1000);
+  };
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -217,9 +237,11 @@ export function AiDraftAssistant({
     setIsGenerating(true);
     onGeneratingChangeRef.current?.(true);
     setErrorMessage(null);
+    setErrorCategory(null);
     setInsufficientContextNotice(null);
     setIsRetryable(false);
     setIsSessionExpired(false);
+    clearRetryCooldown();
     setPostState({ status: 'idle' });
 
     try {
@@ -272,9 +294,18 @@ export function AiDraftAssistant({
       if (!isMountedRef.current) {
         return;
       }
+      clearRetryCooldown();
       if (err instanceof PublicApiError) {
+        const waitSeconds =
+          typeof err.retryAfterSeconds === 'number' &&
+          Number.isFinite(err.retryAfterSeconds) &&
+          err.retryAfterSeconds > 0
+            ? Math.ceil(err.retryAfterSeconds)
+            : null;
+
         switch (err.code) {
           case ErrorCodes.FEATURE_DISABLED:
+            setErrorCategory('feature_disabled');
             setIsFeatureDisabled(true);
             setErrorMessage(null);
             setIsRetryable(false);
@@ -283,6 +314,7 @@ export function AiDraftAssistant({
             break;
 
           case ErrorCodes.INVALID_SESSION:
+            setErrorCategory('session_expired');
             setErrorMessage(
               onRequestSessionRenew
                 ? 'Your review session has expired. Start a new session to continue.'
@@ -294,6 +326,7 @@ export function AiDraftAssistant({
             break;
 
           case ErrorCodes.IDEMPOTENCY_KEY_REUSE_PAYLOAD_MISMATCH:
+            setErrorCategory('payload_mismatch');
             setErrorMessage(
               'Your comments were updated during draft generation. Tap "Polish with AI" to generate a draft for your updated comments.'
             );
@@ -303,6 +336,7 @@ export function AiDraftAssistant({
             break;
 
           case ErrorCodes.QUOTA_EXCEEDED:
+            setErrorCategory('quota_exceeded');
             setAuthoritativeQuota(0);
             setErrorMessage(
               'Draft generation limit reached (3 of 3 used). You can still edit your feedback and write a review on Google.'
@@ -312,17 +346,21 @@ export function AiDraftAssistant({
             pendingRequestRef.current = null;
             break;
 
-          case ErrorCodes.RATE_LIMITED:
-            setErrorMessage('Too many draft requests. Please wait a minute before trying again.');
+          case ErrorCodes.RATE_LIMITED: {
+            const cooldownSeconds = waitSeconds ?? 60;
+            setErrorCategory('rate_limited');
+            setErrorMessage(
+              cooldownSeconds === 60
+                ? 'Too many draft requests. Please wait a minute before trying again.'
+                : `Too many draft requests. Please wait ${cooldownSeconds} seconds before trying again.`
+            );
             setIsRetryable(true);
-            setIsRateLimitedCooldown(true);
-            if (rateLimitTimerRef.current) clearTimeout(rateLimitTimerRef.current);
-            rateLimitTimerRef.current = setTimeout(() => {
-              setIsRateLimitedCooldown(false);
-            }, 60_000);
+            startRetryCooldown(cooldownSeconds);
             break;
+          }
 
           case ErrorCodes.CONCURRENT_GENERATION_IN_PROGRESS:
+            setErrorCategory('concurrent_generation');
             setErrorMessage(
               'A review draft is currently being prepared. Please wait a moment and tap Retry.'
             );
@@ -330,26 +368,36 @@ export function AiDraftAssistant({
             break;
 
           case ErrorCodes.OUTPUT_GUARDRAIL_FAILED: {
-            // Prefer the server's specific restricted-claim guidance; otherwise keep the
-            // stable user-facing fallback instead of exposing a generic internal code label.
+            // Prefer the server's specific restricted-claim guidance; otherwise keep a
+            // distinct quality-validation message instead of exposing internal reason codes.
+            setErrorCategory('quality_validation');
             const restrictedClaimMessage =
               typeof err.message === 'string' && /restrict/i.test(err.message) ? err.message : null;
             setErrorMessage(
               restrictedClaimMessage ||
-                "We couldn't generate a suitable draft from this feedback. Tap Retry to try again, or adjust your feedback."
+                "This draft didn't pass our quality and safety validation. Tap Retry to try again, or adjust your feedback."
             );
             setIsRetryable(true);
             break;
           }
 
           case ErrorCodes.AI_PROVIDER_UNAVAILABLE:
-            setErrorMessage(
-              'AI assistant is temporarily unavailable. Tap Retry to try again, or continue with your original text.'
-            );
+            setErrorCategory('provider_unavailable');
+            if (waitSeconds !== null) {
+              startRetryCooldown(waitSeconds);
+              setErrorMessage(
+                `The AI assistant is temporarily unavailable. Please wait ${waitSeconds} seconds before tapping Retry, or continue with your original text.`
+              );
+            } else {
+              setErrorMessage(
+                'The AI assistant is temporarily unavailable. Tap Retry to try again in a moment, or continue with your original text.'
+              );
+            }
             setIsRetryable(true);
             break;
 
           case ErrorCodes.VALIDATION_ERROR:
+            setErrorCategory('invalid_input');
             setErrorMessage(
               err.message || 'Feedback cannot exceed 500 characters to use the AI assistant.'
             );
@@ -359,6 +407,7 @@ export function AiDraftAssistant({
             break;
 
           case ErrorCodes.CAMPAIGN_INACTIVE:
+            setErrorCategory('campaign_inactive');
             setErrorMessage('This review campaign is currently inactive.');
             setIsRetryable(false);
             setIsSessionExpired(false);
@@ -366,6 +415,7 @@ export function AiDraftAssistant({
             break;
 
           case ErrorCodes.GOOGLE_REVIEW_URL_REQUIRED:
+            setErrorCategory('google_review_url_required');
             setErrorMessage('A Google Review URL is not configured for this location.');
             setIsRetryable(false);
             setIsSessionExpired(false);
@@ -373,6 +423,7 @@ export function AiDraftAssistant({
             break;
 
           case ErrorCodes.TENANT_SUSPENDED:
+            setErrorCategory('tenant_suspended');
             setErrorMessage('This business service is currently unavailable.');
             setIsRetryable(false);
             setIsSessionExpired(false);
@@ -380,13 +431,15 @@ export function AiDraftAssistant({
             break;
 
           default:
+            setErrorCategory('unexpected_server_error');
             setErrorMessage(
-              'Unable to polish draft due to an unexpected error. Tap Retry to try again.'
+              'An unexpected server error occurred while preparing your draft. Tap Retry to try again safely.'
             );
             setIsRetryable(true);
             break;
         }
       } else {
+        setErrorCategory('network_error');
         setErrorMessage(
           'Unable to connect to the AI assistant due to a network connection issue. Tap Retry to safely check and complete your request.'
         );
@@ -650,6 +703,7 @@ export function AiDraftAssistant({
           role="status"
           aria-live="polite"
           data-testid="ai-insufficient-context"
+          data-error-category="insufficient_context"
           style={{
             padding: '14px 16px',
             backgroundColor: '#FFFBEB',
@@ -670,6 +724,7 @@ export function AiDraftAssistant({
           role="alert"
           aria-live="assertive"
           data-testid="ai-error-notice"
+          data-error-category={errorCategory ?? undefined}
           style={{
             padding: '14px 16px',
             backgroundColor: '#FEF2F2',

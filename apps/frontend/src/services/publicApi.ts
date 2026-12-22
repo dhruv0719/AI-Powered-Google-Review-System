@@ -12,14 +12,46 @@ export class PublicApiError extends Error {
   statusCode?: number;
   code?: string;
   details?: unknown;
+  retryAfterSeconds?: number;
 
-  constructor(message: string, statusCode?: number, code?: string, details?: unknown) {
+  constructor(
+    message: string,
+    statusCode?: number,
+    code?: string,
+    details?: unknown,
+    retryAfterSeconds?: number
+  ) {
     super(message);
     this.name = 'PublicApiError';
     this.statusCode = statusCode;
     this.code = code;
     this.details = details;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
+}
+
+function parseRetryAfterSeconds(
+  errorPayload: unknown,
+  retryAfterHeader?: string | null
+): number | undefined {
+  const payloadSeconds =
+    errorPayload && typeof errorPayload === 'object'
+      ? (errorPayload as { retryAfterSeconds?: unknown }).retryAfterSeconds
+      : undefined;
+
+  for (const candidate of [payloadSeconds, retryAfterHeader]) {
+    if (candidate === undefined || candidate === null || candidate === '') continue;
+    const parsed =
+      typeof candidate === 'number'
+        ? candidate
+        : typeof candidate === 'string'
+          ? Number(candidate.trim())
+          : Number.NaN;
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.ceil(parsed);
+    }
+  }
+  return undefined;
 }
 
 export interface ColdStartProgress {
@@ -85,7 +117,16 @@ async function publicRequest<T>(endpoint: string, options: RequestInit = {}): Pr
 
   if (!res.ok) {
     const errorMsg = data?.error?.message || `Request failed with status ${res.status}`;
-    throw new PublicApiError(errorMsg, res.status, data?.error?.code, data?.error?.details);
+    const retryAfterHeader =
+      typeof res.headers?.get === 'function' ? res.headers.get('Retry-After') : null;
+    const retryAfterSeconds = parseRetryAfterSeconds(data?.error, retryAfterHeader);
+    throw new PublicApiError(
+      errorMsg,
+      res.status,
+      data?.error?.code,
+      data?.error?.details,
+      retryAfterSeconds
+    );
   }
 
   return data as T;

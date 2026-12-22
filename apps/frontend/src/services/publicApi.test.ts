@@ -334,14 +334,24 @@ describe('publicApi service', () => {
         },
         { status: 429, code: 'QUOTA_EXCEEDED', message: 'Draft generation quota exceeded' },
         {
-          status: 502,
+          status: 422,
           code: 'OUTPUT_GUARDRAIL_FAILED',
           message: 'The generated draft did not meet quality standards',
+        },
+        {
+          status: 503,
+          code: 'AI_PROVIDER_UNAVAILABLE',
+          message: 'AI generation service is temporarily unavailable',
         },
         {
           status: 504,
           code: 'AI_PROVIDER_UNAVAILABLE',
           message: 'AI generation service timed out',
+        },
+        {
+          status: 500,
+          code: 'INTERNAL_ERROR',
+          message: 'An unexpected error occurred',
         },
       ];
 
@@ -366,6 +376,82 @@ describe('publicApi service', () => {
           expect(err.code).toBe(scenario.code);
           expect(err.message).toBe(scenario.message);
         }
+      }
+    });
+
+    it('should parse safe retryAfterSeconds from the error body and Retry-After header', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 503,
+        headers: {
+          get: (name: string) => (name.toLowerCase() === 'retry-after' ? '34' : null),
+        },
+        json: async () => ({
+          error: {
+            code: 'AI_PROVIDER_UNAVAILABLE',
+            message: 'AI generation service is temporarily unavailable. Please try again later.',
+            retryAfterSeconds: 34,
+          },
+        }),
+      } as Response);
+
+      try {
+        await publicApi.generateAiDraft('q_testCode123', mockRequestPayload);
+        expect.fail('Expected PublicApiError for 503 provider unavailability');
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(PublicApiError);
+        expect(err.statusCode).toBe(503);
+        expect(err.code).toBe('AI_PROVIDER_UNAVAILABLE');
+        expect(err.retryAfterSeconds).toBe(34);
+      }
+
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 503,
+        headers: {
+          get: (name: string) => (name.toLowerCase() === 'retry-after' ? '45' : null),
+        },
+        json: async () => ({
+          error: {
+            code: 'AI_PROVIDER_UNAVAILABLE',
+            message: 'AI generation service is temporarily unavailable. Please try again later.',
+          },
+        }),
+      } as Response);
+
+      try {
+        await publicApi.generateAiDraft('q_testCode123', mockRequestPayload);
+        expect.fail('Expected PublicApiError for 503 with header-only retry metadata');
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(PublicApiError);
+        expect(err.statusCode).toBe(503);
+        expect(err.retryAfterSeconds).toBe(45);
+      }
+    });
+
+    it('should ignore invalid retryAfterSeconds values from the error body and header', async () => {
+      globalThis.fetch = vi.fn().mockResolvedValue({
+        ok: false,
+        status: 503,
+        headers: {
+          get: (name: string) => (name.toLowerCase() === 'retry-after' ? '-5' : null),
+        },
+        json: async () => ({
+          error: {
+            code: 'AI_PROVIDER_UNAVAILABLE',
+            message: 'AI generation service is temporarily unavailable. Please try again later.',
+            retryAfterSeconds: 'not-a-number',
+          },
+        }),
+      } as Response);
+
+      try {
+        await publicApi.generateAiDraft('q_testCode123', mockRequestPayload);
+        expect.fail('Expected PublicApiError for 503 provider unavailability');
+      } catch (err: any) {
+        expect(err).toBeInstanceOf(PublicApiError);
+        expect(err.statusCode).toBe(503);
+        expect(err.retryAfterSeconds).toBeUndefined();
       }
     });
 

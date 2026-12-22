@@ -223,6 +223,10 @@ describe('AiDraftAssistant Component', () => {
     expect(screen.getByTestId('ai-insufficient-context')).toHaveTextContent(
       'To help the AI assistant write a helpful review, please add a bit more detail about your actual experience, or try rephrasing your comments.'
     );
+    expect(screen.getByTestId('ai-insufficient-context')).toHaveAttribute(
+      'data-error-category',
+      'insufficient_context'
+    );
     // Draft card should not be shown
     expect(screen.queryByTestId('ai-draft-card')).not.toBeInTheDocument();
     // Quota remains 3
@@ -555,6 +559,10 @@ describe('AiDraftAssistant Component', () => {
     await waitFor(() => {
       expect(screen.getByTestId('ai-error-notice')).toHaveTextContent('temporarily unavailable');
     });
+    expect(screen.getByTestId('ai-error-notice')).toHaveAttribute(
+      'data-error-category',
+      'provider_unavailable'
+    );
 
     const retryBtn = screen.getByTestId('ai-retry-button');
     expect(retryBtn).toBeInTheDocument();
@@ -569,6 +577,96 @@ describe('AiDraftAssistant Component', () => {
     // Verification: Both calls must have used the EXACT same clientDraftId!
     expect(capturedDraftIds).toHaveLength(2);
     expect(capturedDraftIds[0]).toBe(capturedDraftIds[1]);
+  });
+
+  it('11a. should respect provider Retry-After cooldown and reuse the same payload only on manual retry', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      let callCount = 0;
+      const capturedPayloads: Array<Record<string, unknown>> = [];
+
+      vi.spyOn(publicApi, 'generateAiDraft').mockImplementation(async (_code, payload) => {
+        callCount++;
+        capturedPayloads.push({ ...payload });
+        if (callCount === 1) {
+          throw new PublicApiError(
+            'AI generation service is temporarily unavailable. Please try again later.',
+            503,
+            ErrorCodes.AI_PROVIDER_UNAVAILABLE,
+            undefined,
+            34
+          );
+        }
+        return {
+          status: 'generated',
+          draft: 'Draft after provider cooldown',
+          generationsRemaining: 2,
+          isReplay: false,
+        };
+      });
+
+      render(<AiDraftAssistant {...defaultProps} />);
+
+      fireEvent.click(screen.getByRole('button', { name: /polish with ai/i }));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('ai-error-notice')).toHaveTextContent(
+          'Please wait 34 seconds before tapping Retry'
+        );
+      });
+      expect(screen.getByTestId('ai-error-notice')).toHaveAttribute(
+        'data-error-category',
+        'provider_unavailable'
+      );
+
+      const retryBtn = screen.getByTestId('ai-retry-button');
+      expect(retryBtn).toBeDisabled();
+      expect(retryBtn).toHaveTextContent('Please wait a moment...');
+      // No automatic retry occurs while waiting.
+      expect(callCount).toBe(1);
+
+      act(() => {
+        vi.advanceTimersByTime(33000);
+      });
+      expect(retryBtn).toBeDisabled();
+
+      act(() => {
+        vi.advanceTimersByTime(1000);
+      });
+      expect(retryBtn).not.toBeDisabled();
+      expect(retryBtn).toHaveTextContent('Retry');
+      expect(callCount).toBe(1);
+
+      fireEvent.click(retryBtn);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('ai-draft-card')).toBeInTheDocument();
+      });
+
+      expect(capturedPayloads).toHaveLength(2);
+      expect(capturedPayloads[0]).toEqual(capturedPayloads[1]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('11a2. should render unexpected server failures as a distinct retryable category', async () => {
+    const apiSpy = vi.spyOn(publicApi, 'generateAiDraft').mockRejectedValue(
+      new PublicApiError('Internal server error: database exploded', 500, 'INTERNAL_ERROR')
+    );
+
+    render(<AiDraftAssistant {...defaultProps} />);
+    fireEvent.click(screen.getByRole('button', { name: /polish with ai/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ai-error-notice')).toBeInTheDocument();
+    });
+    const notice = screen.getByTestId('ai-error-notice');
+    expect(notice).toHaveAttribute('data-error-category', 'unexpected_server_error');
+    expect(notice).toHaveTextContent('unexpected server error');
+    expect(notice).not.toHaveTextContent('database exploded');
+    expect(screen.getByTestId('ai-retry-button')).toBeInTheDocument();
+    expect(apiSpy).toHaveBeenCalledTimes(1);
   });
 
   it('11b. should handle RATE_LIMITED by preserving request ID and payload, imposing cooldown, and enabling manual retry after wait', async () => {
@@ -601,6 +699,10 @@ describe('AiDraftAssistant Component', () => {
           'Too many draft requests. Please wait a minute before trying again.'
         );
       });
+      expect(screen.getByTestId('ai-error-notice')).toHaveAttribute(
+        'data-error-category',
+        'rate_limited'
+      );
 
       const retryBtn = screen.getByTestId('ai-retry-button');
       expect(retryBtn).toBeInTheDocument();
@@ -638,17 +740,19 @@ describe('AiDraftAssistant Component', () => {
     }
   });
 
-  it('11c. should handle OUTPUT_GUARDRAIL_FAILED as safely retryable with identical clientDraftId and payload', async () => {
+  it('11c. should handle OUTPUT_GUARDRAIL_FAILED as quality validation with safely retryable identical payload', async () => {
     let callCount = 0;
     const capturedDraftIds: string[] = [];
+    const capturedPayloads: Array<Record<string, unknown>> = [];
 
     vi.spyOn(publicApi, 'generateAiDraft').mockImplementation(async (_code, payload) => {
       callCount++;
       capturedDraftIds.push(payload.clientDraftId);
+      capturedPayloads.push({ ...payload });
       if (callCount === 1) {
         throw new PublicApiError(
-          'Output guardrail failed',
-          502,
+          'The generated draft did not meet quality or safety standards.',
+          422,
           ErrorCodes.OUTPUT_GUARDRAIL_FAILED
         );
       }
@@ -662,18 +766,23 @@ describe('AiDraftAssistant Component', () => {
 
     render(<AiDraftAssistant {...defaultProps} />);
 
-    // 1st attempt: fails with 502 OUTPUT_GUARDRAIL_FAILED
+    // 1st attempt: fails with 422 OUTPUT_GUARDRAIL_FAILED
     fireEvent.click(screen.getByRole('button', { name: /polish with ai/i }));
 
     await waitFor(() => {
       expect(screen.getByTestId('ai-error-notice')).toHaveTextContent(
-        "We couldn't generate a suitable draft from this feedback. Tap Retry to try again, or adjust your feedback."
+        "This draft didn't pass our quality and safety validation. Tap Retry to try again, or adjust your feedback."
       );
     });
+    expect(screen.getByTestId('ai-error-notice')).toHaveAttribute(
+      'data-error-category',
+      'quality_validation'
+    );
 
     const retryBtn = screen.getByTestId('ai-retry-button');
     expect(retryBtn).toBeInTheDocument();
     expect(retryBtn).not.toBeDisabled();
+    expect(callCount).toBe(1);
 
     // Manual click Retry
     fireEvent.click(retryBtn);
@@ -682,16 +791,17 @@ describe('AiDraftAssistant Component', () => {
       expect(screen.getByTestId('ai-draft-card')).toBeInTheDocument();
     });
 
-    // Verification: Both calls used the EXACT same clientDraftId!
+    // Verification: Both calls used the EXACT same clientDraftId and payload!
     expect(capturedDraftIds).toHaveLength(2);
     expect(capturedDraftIds[0]).toBe(capturedDraftIds[1]);
+    expect(capturedPayloads[0]).toEqual(capturedPayloads[1]);
   });
 
   it('11d. should surface the actionable restricted-claim message from the server', async () => {
     vi.spyOn(publicApi, 'generateAiDraft').mockRejectedValue(
       new PublicApiError(
         'This draft includes a claim the business has restricted. Please adjust your feedback or write your review directly.',
-        502,
+        422,
         ErrorCodes.OUTPUT_GUARDRAIL_FAILED
       )
     );
@@ -705,11 +815,15 @@ describe('AiDraftAssistant Component', () => {
         'This draft includes a claim the business has restricted. Please adjust your feedback or write your review directly.'
       );
     });
+    expect(screen.getByTestId('ai-error-notice')).toHaveAttribute(
+      'data-error-category',
+      'quality_validation'
+    );
   });
 
   it('12. should never automatically retry on failure', async () => {
     const apiSpy = vi.spyOn(publicApi, 'generateAiDraft').mockRejectedValue(
-      new PublicApiError('Provider 500', 502, ErrorCodes.AI_PROVIDER_UNAVAILABLE)
+      new PublicApiError('Provider unavailable', 503, ErrorCodes.AI_PROVIDER_UNAVAILABLE)
     );
 
     render(<AiDraftAssistant {...defaultProps} />);
