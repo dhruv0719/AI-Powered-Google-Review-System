@@ -273,6 +273,8 @@ describe('PromptEngine Unit Tests', () => {
         'Compose a complete, short, natural review using ONLY the selected rating, every selected service, business_name, and location_name (when appropriate).'
       );
       expect(systemContent).toContain('Never invent first-hand observations or details when feedback is missing');
+      expect(systemContent).toContain("Use each selected service's exact name as provided");
+      expect(systemContent).not.toContain('service description');
       expect(systemContent).not.toContain(
         'If customer_feedback is null, empty, or contains no genuine customer experience, do not compose a review from the rating and selected services alone.'
       );
@@ -318,11 +320,11 @@ describe('PromptEngine Unit Tests', () => {
       language: 'en',
     };
 
-    it('measures maximum schema-length plain inputs at 15,356 characters, below the ceiling', () => {
+    it('measures maximum schema-length plain inputs at 15,727 characters, below the ceiling', () => {
       const messages = PromptEngine.buildPromptMessages(maxPlainContext);
       const measured = PromptEngine.getPromptCharacterCount(messages);
 
-      expect(measured).toBe(15_356);
+      expect(measured).toBe(15_727);
       expect(measured).toBeLessThanOrEqual(16_000);
       expect(PromptEngine.isPromptSizeWithinLimit(messages)).toBe(true);
 

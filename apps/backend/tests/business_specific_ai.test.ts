@@ -639,7 +639,7 @@ describe('Business-specific AI review generation (tenant AI profiles)', () => {
     for (const variant of variants) {
       mockProvider.setCustomDraftHandler(() => variant);
       const { res } = await generateDraft(fixture, { clientDraftId: crypto.randomUUID() });
-      expect(res.statusCode, variant).toBe(502);
+      expect(res.statusCode, variant).toBe(422);
       expect(res.json().error.code).toBe(ErrorCodes.OUTPUT_GUARDRAIL_FAILED);
       expect(res.json().error.message).toContain('restricted');
     }
@@ -680,7 +680,7 @@ describe('Business-specific AI review generation (tenant AI profiles)', () => {
     );
 
     const { res } = await generateDraft(fixture, { clientDraftId: crypto.randomUUID() });
-    expect(res.statusCode).toBe(502);
+    expect(res.statusCode).toBe(422);
     expect(res.json().error.code).toBe(ErrorCodes.OUTPUT_GUARDRAIL_FAILED);
     expect(res.json().error.message).toContain('restricted');
 

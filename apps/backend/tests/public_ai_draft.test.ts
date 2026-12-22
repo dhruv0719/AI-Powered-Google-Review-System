@@ -1301,7 +1301,7 @@ describe('Public AI Draft Generation Integration Tests (POST /api/v1/public/qr/:
       expect(body.error.message).toContain('timed out');
     });
 
-    it('should map provider 5xx to 502 AI_PROVIDER_UNAVAILABLE', async () => {
+    it('should map provider 5xx to 503 AI_PROVIDER_UNAVAILABLE', async () => {
       const { campaign } = await setupActiveCampaign();
       const sessionCookie = await issueCustomerSession(campaign.code);
 
@@ -1318,18 +1318,19 @@ describe('Public AI Draft Generation Integration Tests (POST /api/v1/public/qr/:
         },
       });
 
-      expect(res.statusCode).toBe(502);
+      expect(res.statusCode).toBe(503);
       const body = res.json();
       expect(body.error.code).toBe(ErrorCodes.AI_PROVIDER_UNAVAILABLE);
       expect(body.error.message).toContain('temporarily unavailable');
     });
 
-    it('should map output guardrail rejection to 502 OUTPUT_GUARDRAIL_FAILED without leaking internal details', async () => {
+    it('should return provider Retry-After guidance in both the header and safe error body', async () => {
       const { campaign } = await setupActiveCampaign();
       const sessionCookie = await issueCustomerSession(campaign.code);
-
-      // Sentiment inversion causes output guardrail to reject the draft
-      mockProvider.setMode('SENTIMENT_INVERTED');
+      const { AiProviderUnavailableError } = await import('../src/ai/types.js');
+      vi.spyOn(mockProvider, 'generateDraft').mockRejectedValueOnce(
+        new AiProviderUnavailableError('Per-minute AI request rate limit reached', 34)
+      );
 
       const res = await app.inject({
         method: 'POST',
@@ -1338,17 +1339,138 @@ describe('Public AI Draft Generation Integration Tests (POST /api/v1/public/qr/:
         cookies: { [CustomerSessionConstants.COOKIE_NAME]: sessionCookie },
         payload: {
           clientDraftId: crypto.randomUUID(),
-          feedback: 'Terrible terrible bad horrible service and spoiled food.',
+          feedback: 'The food was absolutely wonderful and the service was impeccable.',
         },
       });
 
-      expect(res.statusCode).toBe(502);
+      expect(res.statusCode).toBe(503);
+      expect(res.headers['retry-after']).toBe('34');
+      const body = res.json();
+      expect(body.error.code).toBe(ErrorCodes.AI_PROVIDER_UNAVAILABLE);
+      expect(body.error.retryAfterSeconds).toBe(34);
+      expect(body.error.message).toContain('temporarily unavailable');
+      expect(JSON.stringify(body)).not.toContain('Per-minute AI request rate limit');
+    });
+
+    it('should map output guardrail rejection to 422 OUTPUT_GUARDRAIL_FAILED without leaking internal details or consuming quota/persistence', async () => {
+      const { campaign, tenantId } = await setupActiveCampaign();
+      const sessionCookie = await issueCustomerSession(campaign.code);
+
+      // Sentiment inversion causes output guardrail to reject the draft
+      mockProvider.setMode('SENTIMENT_INVERTED');
+      const clientDraftId = crypto.randomUUID();
+      const payload = {
+        clientDraftId,
+        rating: 1,
+        feedback: 'The food was terrible and completely unpalatable.',
+      };
+
+      const res = await app.inject({
+        method: 'POST',
+        url: `/api/v1/public/qr/${campaign.code}/generate-draft`,
+        headers: { origin: 'http://localhost:5173' },
+        cookies: { [CustomerSessionConstants.COOKIE_NAME]: sessionCookie },
+        payload,
+      });
+
+      expect(res.statusCode).toBe(422);
       const body = res.json();
       expect(body.error.code).toBe(ErrorCodes.OUTPUT_GUARDRAIL_FAILED);
       expect(body.error.message).toContain('did not meet quality or safety standards');
       // Must not leak internal guardrail reason or model outputs
       expect(JSON.stringify(body)).not.toContain('SENTIMENT_INVERSION_DETECTED');
       expect(JSON.stringify(body)).not.toContain('PromptEngine');
+
+      expect(budgetGuard.getDailyUsage().requests).toBe(1);
+      expect(budgetGuard.getActiveRequests()).toBe(0);
+
+      const [sessionInDb] = await db
+        .select()
+        .from(ephemeralSessions)
+        .where(eq(ephemeralSessions.tenantId, tenantId));
+      expect(sessionInDb.generationsRemaining).toBe(3);
+      expect(sessionInDb.generationLockToken).toBeNull();
+
+      const reservations = await db
+        .select()
+        .from(tenantAiQuotaReservations)
+        .where(eq(tenantAiQuotaReservations.tenantId, tenantId));
+      expect(reservations).toHaveLength(1);
+      expect(reservations[0]!.status).toBe('released');
+
+      const draftsAfterRejection = await db
+        .select()
+        .from(ephemeralSessionDrafts)
+        .where(eq(ephemeralSessionDrafts.sessionId, sessionInDb.id));
+      expect(draftsAfterRejection).toHaveLength(0);
+
+      const [usageAfterRejection] = await db
+        .select()
+        .from(tenantAiUsageMonthly)
+        .where(eq(tenantAiUsageMonthly.tenantId, tenantId));
+      expect(usageAfterRejection.guardrailRejectedCount).toBe(1);
+      expect(usageAfterRejection.draftsGenerated).toBe(0);
+
+      // A manual retry with the exact same payload succeeds and consumes quota only once.
+      mockProvider.setMode('SUCCESS');
+      mockProvider.setCustomDraftHandler(() => 'The food was terrible and completely unpalatable.');
+      const retry = await app.inject({
+        method: 'POST',
+        url: `/api/v1/public/qr/${campaign.code}/generate-draft`,
+        headers: { origin: 'http://localhost:5173' },
+        cookies: { [CustomerSessionConstants.COOKIE_NAME]: sessionCookie },
+        payload,
+      });
+
+      expect(retry.statusCode).toBe(200);
+      expect(retry.json().status).toBe('generated');
+      expect(retry.json().generationsRemaining).toBe(2);
+
+      const draftsAfterRetry = await db
+        .select()
+        .from(ephemeralSessionDrafts)
+        .where(eq(ephemeralSessionDrafts.sessionId, sessionInDb.id));
+      expect(draftsAfterRetry).toHaveLength(1);
+    });
+
+    it('should distinguish missing selected-service input (400) from generated output omitting a selected service (422)', async () => {
+      const { campaign, serviceId } = await setupActiveCampaign();
+      const sessionCookie = await issueCustomerSession(campaign.code);
+
+      const missingInput = await app.inject({
+        method: 'POST',
+        url: `/api/v1/public/qr/${campaign.code}/generate-draft`,
+        headers: { origin: 'http://localhost:5173' },
+        cookies: { [CustomerSessionConstants.COOKIE_NAME]: sessionCookie },
+        payload: {
+          clientDraftId: crypto.randomUUID(),
+          rating: 5,
+          serviceIds: [],
+          feedback: '',
+        },
+      });
+
+      expect(missingInput.statusCode).toBe(400);
+      expect(missingInput.json().error.code).toBe(ErrorCodes.VALIDATION_ERROR);
+
+      mockProvider.setCustomDraftHandler(() => 'I had a great overall experience during my visit.');
+      const omittedOutput = await app.inject({
+        method: 'POST',
+        url: `/api/v1/public/qr/${campaign.code}/generate-draft`,
+        headers: { origin: 'http://localhost:5173' },
+        cookies: { [CustomerSessionConstants.COOKIE_NAME]: sessionCookie },
+        payload: {
+          clientDraftId: crypto.randomUUID(),
+          rating: 5,
+          serviceIds: [serviceId],
+          feedback: '',
+        },
+      });
+
+      expect(omittedOutput.statusCode).toBe(422);
+      const body = omittedOutput.json();
+      expect(body.error.code).toBe(ErrorCodes.OUTPUT_GUARDRAIL_FAILED);
+      expect(JSON.stringify(body)).not.toContain('MISSING_SELECTED_SERVICE');
     });
   });
 

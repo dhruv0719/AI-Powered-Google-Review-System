@@ -307,7 +307,7 @@ describe('Prompt size reliability (final serialized prompt)', () => {
     expect(res.statusCode).toBe(200);
     expect(res.json().status).toBe('generated');
     expect(prompt).toBeTruthy();
-    expect(prompt!.system.length + prompt!.user.length).toBe(15_356);
+    expect(prompt!.system.length + prompt!.user.length).toBe(15_727);
     expect(prompt!.system.length + prompt!.user.length).toBeLessThanOrEqual(
       MAX_PROMPT_CHAR_LENGTH
     );
@@ -363,7 +363,7 @@ describe('Prompt size reliability (final serialized prompt)', () => {
       restrictedClaims: 'R'.repeat(1000),
       language: 'en',
     });
-    expect(PromptEngine.getPromptCharacterCount(expectedPrompt)).toBe(17_851);
+    expect(PromptEngine.getPromptCharacterCount(expectedPrompt)).toBe(18_222);
     expect(PromptEngine.isPromptSizeWithinLimit(expectedPrompt)).toBe(false);
 
     const { res, prompt } = await generateDraft(fixture);
@@ -405,7 +405,7 @@ describe('Prompt size reliability (final serialized prompt)', () => {
       restrictedClaims: '\\'.repeat(1000),
       language: 'en',
     });
-    expect(PromptEngine.getPromptCharacterCount(expectedPrompt)).toBe(20_236);
+    expect(PromptEngine.getPromptCharacterCount(expectedPrompt)).toBe(20_607);
     expect(PromptEngine.isPromptSizeWithinLimit(expectedPrompt)).toBe(false);
 
     const { res, prompt } = await generateDraft(fixture);
@@ -450,7 +450,7 @@ describe('Prompt size reliability (final serialized prompt)', () => {
       language: 'en',
     });
     expect(Array.from(emojiCategory)).toHaveLength(80);
-    expect(PromptEngine.getPromptCharacterCount(expectedPrompt)).toBe(17_936);
+    expect(PromptEngine.getPromptCharacterCount(expectedPrompt)).toBe(18_307);
     expect(PromptEngine.isPromptSizeWithinLimit(expectedPrompt)).toBe(false);
 
     const { res, prompt } = await generateDraft(fixture);
@@ -475,7 +475,7 @@ describe('Prompt size reliability (final serialized prompt)', () => {
 
     const exactFixture = await createFixture({
       ...sharedSpec,
-      customAiInstructions: `${'"'.repeat(199)}${'I'.repeat(666)}`,
+      customAiInstructions: `${'"'.repeat(199)}${'I'.repeat(295)}`,
     });
 
     const exactExpected = PromptEngine.buildPromptMessages({
@@ -518,7 +518,7 @@ describe('Prompt size reliability (final serialized prompt)', () => {
 
     const overFixture = await createFixture({
       ...sharedSpec,
-      customAiInstructions: `${'"'.repeat(200)}${'I'.repeat(665)}`,
+      customAiInstructions: `${'"'.repeat(200)}${'I'.repeat(294)}`,
     });
 
     const overExpected = PromptEngine.buildPromptMessages({

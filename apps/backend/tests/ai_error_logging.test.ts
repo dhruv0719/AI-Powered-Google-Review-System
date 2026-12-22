@@ -228,7 +228,7 @@ describe('AUD-01 safe AI/provider error logging', () => {
     provider.handler = (options) => groqProvider.generateDraft(options);
 
     const unavailableRes = await generateDraft();
-    expect(unavailableRes.statusCode).toBe(502);
+    expect(unavailableRes.statusCode).toBe(503);
     expect(unavailableRes.json().error.code).toBe(ErrorCodes.AI_PROVIDER_UNAVAILABLE);
     expect(JSON.stringify(unavailableRes.json())).not.toContain(marker);
 

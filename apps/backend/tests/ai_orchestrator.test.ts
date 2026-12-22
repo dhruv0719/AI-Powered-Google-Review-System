@@ -17,7 +17,11 @@ import { MockAiProvider } from '../src/ai/adapters/mock_provider.js';
 import { AiBudgetGuard } from '../src/ai/budget_guard.js';
 import { MeaningfulInputValidator } from '../src/ai/input_validator.js';
 import { PromptEngine } from '../src/ai/prompt_engine.js';
-import { AiPromptTooLargeError, MAX_PROMPT_CHAR_LENGTH } from '../src/ai/types.js';
+import {
+  AiPromptTooLargeError,
+  AiProviderUnavailableError,
+  MAX_PROMPT_CHAR_LENGTH,
+} from '../src/ai/types.js';
 import { computePayloadFingerprint } from '../src/ai/fingerprint.js';
 import {
   canonicalizeLanguage,
@@ -386,6 +390,58 @@ describe('AiOrchestrator Integration & Unit Tests', () => {
       }
     });
 
+    it('reports retry guidance and releases lease/quota when global provider budget denies a request', async () => {
+      const { tenant, session, service } = await createFixtureHierarchy();
+      const budgetGuard = new AiBudgetGuard({ maxRequestsPerMinute: 1 });
+      const manualReservation = budgetGuard.acquireBudget(100);
+      expect(manualReservation.allowed).toBe(true);
+
+      const providerSpy = vi.fn();
+      const localOrchestrator = new AiOrchestrator(
+        { providerName: 'must-not-run', generateDraft: providerSpy } as any,
+        budgetGuard
+      );
+
+      let caught: unknown;
+      try {
+        await localOrchestrator.generateDraft(db, session.id, {
+          clientDraftId: crypto.randomUUID(),
+          rating: 5,
+          serviceIds: [service.id],
+          feedback: 'The food was fresh and the service was warm.',
+        });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(AiProviderUnavailableError);
+      const unavailable = caught as AiProviderUnavailableError;
+      expect(unavailable.retryAfterSeconds).toBeGreaterThan(0);
+      expect(unavailable.retryAfterSeconds).toBeLessThanOrEqual(60);
+      expect(providerSpy).not.toHaveBeenCalled();
+      expect(budgetGuard.getActiveRequests()).toBe(1);
+
+      const [storedSession] = await db
+        .select()
+        .from(ephemeralSessions)
+        .where(eq(ephemeralSessions.id, session.id));
+      expect(storedSession.generationsRemaining).toBe(3);
+      expect(storedSession.generationLockToken).toBeNull();
+
+      const reservations = await db
+        .select()
+        .from(tenantAiQuotaReservations)
+        .where(eq(tenantAiQuotaReservations.tenantId, tenant.id));
+      expect(reservations).toHaveLength(1);
+      expect(reservations[0]!.status).toBe('released');
+
+      const drafts = await db
+        .select()
+        .from(ephemeralSessionDrafts)
+        .where(eq(ephemeralSessionDrafts.sessionId, session.id));
+      expect(drafts).toHaveLength(0);
+    });
+
     it('refunds global budget and releases quota when a provider rejects the prompt pre-flight', async () => {
       const { session, service } = await createFixtureHierarchy();
       const budgetGuard = new AiBudgetGuard();
@@ -482,16 +538,53 @@ describe('AiOrchestrator Integration & Unit Tests', () => {
       expect(resShort2.generationsRemaining).toBe(1); // live quota = 1
     });
 
-    it('rejects inputs exceeding maximum feedback boundary (>500 graphemes)', async () => {
-      const { session } = await createFixtureHierarchy();
+    it('rejects inputs exceeding maximum feedback boundary (>500 graphemes) without side effects', async () => {
+      const { tenant, session, service } = await createFixtureHierarchy();
       const longText = 'a '.repeat(300); // > 500 chars/graphemes
+      const budgetGuard = new AiBudgetGuard();
+      const providerSpy = vi.fn();
+      const localOrchestrator = new AiOrchestrator(
+        { providerName: 'must-not-run', generateDraft: providerSpy } as any,
+        budgetGuard
+      );
 
       await expect(
-        orchestrator.generateDraft(db, session.id, {
+        localOrchestrator.generateDraft(db, session.id, {
           clientDraftId: crypto.randomUUID(),
+          rating: 5,
+          serviceIds: [service.id],
           feedback: longText,
         })
       ).rejects.toThrow(AiValidationError);
+
+      expect(providerSpy).not.toHaveBeenCalled();
+      expect(budgetGuard.getDailyUsage()).toEqual({ requests: 0, tokens: 0 });
+      expect(budgetGuard.getActiveRequests()).toBe(0);
+
+      const [storedSession] = await db
+        .select()
+        .from(ephemeralSessions)
+        .where(eq(ephemeralSessions.id, session.id));
+      expect(storedSession.generationsRemaining).toBe(3);
+      expect(storedSession.generationLockToken).toBeNull();
+
+      const reservations = await db
+        .select()
+        .from(tenantAiQuotaReservations)
+        .where(eq(tenantAiQuotaReservations.tenantId, tenant.id));
+      expect(reservations).toHaveLength(0);
+
+      const drafts = await db
+        .select()
+        .from(ephemeralSessionDrafts)
+        .where(eq(ephemeralSessionDrafts.sessionId, session.id));
+      expect(drafts).toHaveLength(0);
+
+      const usageRows = await db
+        .select()
+        .from(tenantAiUsageMonthly)
+        .where(eq(tenantAiUsageMonthly.tenantId, tenant.id));
+      expect(usageRows.every((row: any) => row.draftsGenerated === 0)).toBe(true);
     });
 
     it.each([
@@ -1801,37 +1894,39 @@ describe('AiOrchestrator Integration & Unit Tests', () => {
       expect(s.generationLockToken).toBeNull();
     });
 
-    it('rejects a no-feedback draft that invents unreported staff claims and releases all quota/lease state', async () => {
+    it('rejects a no-feedback draft that invents unreported staff claims and releases all quota/lease/budget state', async () => {
       const { tenant, session, service } = await createFixtureHierarchy();
-
+      const budgetGuard = new AiBudgetGuard();
+      const generateDraft = vi.fn().mockResolvedValue({
+        status: 'generated',
+        draft: 'I had a great experience with General Service and the staff were very friendly.',
+        model: 'mock',
+      });
       const hallucinatingProvider = {
         providerName: 'hallucinating-mock',
-        generateDraft: vi.fn().mockResolvedValue({
-          status: 'generated',
-          draft: 'I had a great experience with General Service and the staff were very friendly.',
-          model: 'mock',
-        }),
+        generateDraft,
       };
+      const localOrchestrator = new AiOrchestrator(hallucinatingProvider as any, budgetGuard);
 
       let caught: unknown;
       try {
-        await orchestrator.generateDraft(
-          db,
-          session.id,
-          {
-            clientDraftId: crypto.randomUUID(),
-            rating: 5,
-            serviceIds: [service.id],
-            feedback: '',
-          },
-          { provider: hallucinatingProvider as any }
-        );
+        await localOrchestrator.generateDraft(db, session.id, {
+          clientDraftId: crypto.randomUUID(),
+          rating: 5,
+          serviceIds: [service.id],
+          feedback: '',
+        });
       } catch (err) {
         caught = err;
       }
 
       expect(caught).toBeInstanceOf(OutputGuardrailError);
       expect((caught as OutputGuardrailError).reasonCode).toBe('UNSUPPORTED_CLAIM_DETECTED');
+      expect(generateDraft).toHaveBeenCalledTimes(1);
+      // The provider was called once, so the provider request is accounted for, but no
+      // concurrency slot remains held and no tenant quota or draft is consumed.
+      expect(budgetGuard.getDailyUsage().requests).toBe(1);
+      expect(budgetGuard.getActiveRequests()).toBe(0);
 
       const [storedSession] = await db
         .select()
