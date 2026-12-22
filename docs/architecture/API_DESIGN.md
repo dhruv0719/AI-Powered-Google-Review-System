@@ -114,10 +114,12 @@
   ```
 - **Error Cases**:
   - `200` with status `insufficient_context`: Non-empty feedback is effectively meaningless (sanitization-emptied, invisible-only, punctuation/symbol/emoji-only, PII-only/placeholder-only), instruction/allegation-only, or the provider cannot support a grounded draft. Returns `draft: null` with unchanged regeneration quota and consumes no provider call, quota, lease, budget, or draft persistence. Omitted/empty/whitespace-only feedback is not this error and uses the constrained no-feedback path.
+  - `400 VALIDATION_ERROR`: Missing/invalid rating or service selection, invalid request fields, or prompt exceeding the 16,000-character ceiling.
   - `401 INVALID_SESSION`: Ephemeral session expired or missing.
+  - `422 OUTPUT_GUARDRAIL_FAILED`: Generated draft failed deterministic quality, grounding, sentiment, or restricted-claim validation. No internal reason code or model output is exposed; quota reservation is released and no draft is persisted.
   - `429 QUOTA_EXCEEDED`: Max 3 regenerations reached for this session.
   - `503 FEATURE_DISABLED`: AI review polishing is disabled under current policy gate.
-  - `503 AI_PROVIDER_UNAVAILABLE`: Fallback message directing user to write directly on Google.
+  - `503 AI_PROVIDER_UNAVAILABLE`: Provider temporarily unavailable; includes safe `retryAfterSeconds` in the error body and matching `Retry-After` header when known, with fallback guidance to write directly on Google.
 
 ---
 

@@ -156,8 +156,8 @@ services may be selected, profile fields are limited to 80/500/1000/1000 Unicode
 points, and feedback is limited to 500 graphemes with a 2,000 UTF-16-code-unit transport
 cap. With ordinary ASCII characters, all fields at their schema maximums (150-character
 business name, 80/500/1000/1000 profile fields, 150-character location name, 20 services
-of 100 characters, and 500-character feedback) produce a final prompt of exactly 15,356
-characters (9,308 system + 141 user prefix + 5,907 serialized JSON payload), which is below
+of 100 characters, and 500-character feedback) produce a final prompt of exactly 15,727
+characters (9,679 system + 141 user prefix + 5,907 serialized JSON payload), which is below
 the ceiling. Pathological but schema-valid payloads whose JSON escaping or supplementary
 characters expand the final serialized prompt past 16,000 (for example quote/backslash-heavy
 profile and service values, control characters in feedback, or 80/500/1000/1000 emoji
@@ -240,7 +240,8 @@ draft, the orchestrator deterministically checks the draft against the configure
   specific and comprehensive for their business, and the system prompt still separately
   instructs the model not to state, imply, or hint at restricted claims.
 - A match rejects the draft with `OUTPUT_GUARDRAIL_FAILED`
-  (`RESTRICTED_CLAIM_DETECTED`). The tenant quota slot and session lease are released,
+  (`RESTRICTED_CLAIM_DETECTED`), mapped by the public route to HTTP `422` without
+  exposing internal reason codes. The tenant quota slot and session lease are released,
   and the draft is not settled.
 - **Policy decision:** a configured restriction applies to AI-generated output even when
   the same phrase appears in the customer's own feedback. The customer may still write
