@@ -243,7 +243,7 @@ export async function checkSessionAndReplay(
   payloadFingerprint: string,
   monthKey: string = getCurrentMonthKey(),
   compatiblePayloadFingerprints: readonly string[] = [],
-  feedback?: string,
+  feedback?: string | null,
   requestedLanguage?: string
 ): Promise<ReplayCheckResult> {
   const rows = await db.execute(sql`
@@ -366,9 +366,19 @@ export async function checkSessionAndReplay(
       };
     }
 
+    if (feedbackPreparation.outcome === 'ready') {
+      return {
+        isReplay: true,
+        draft: row.draft_text,
+        generationsRemaining: currentQuota,
+        sessionContext,
+      };
+    }
+
+    // Fail closed if a future preparation outcome is not explicitly replay-eligible.
     return {
-      isReplay: true,
-      draft: row.draft_text,
+      isReplay: false,
+      replaySuppressed: true,
       generationsRemaining: currentQuota,
       sessionContext,
     };

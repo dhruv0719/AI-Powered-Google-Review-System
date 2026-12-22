@@ -209,7 +209,9 @@ export class AiOrchestrator {
     }
 
     const canonicalLanguage = feedbackPreparation.feedback.effectiveLanguage;
-    const sanitizedExperience = feedbackPreparation.feedback.sanitizedExperience;
+    const writtenFeedback = feedbackPreparation.feedback.writtenFeedback;
+    const hasWrittenFeedback = writtenFeedback !== null;
+    const sanitizedExperience = writtenFeedback?.sanitizedExperience ?? '';
 
     // 8. Build and validate the final prompt BEFORE reserving session/monthly quota or
     // global provider budget. Oversized payloads must not consume any quota, lease, or
@@ -224,7 +226,7 @@ export class AiOrchestrator {
       ratingLabel: ratingMeta.label,
       sentiment: ratingMeta.sentiment,
       services: authoritativeServiceNames,
-      customerFeedback: sanitizedExperience.length > 0 ? sanitizedExperience : null,
+      customerFeedback: hasWrittenFeedback ? sanitizedExperience : null,
       businessName: sessionContext.tenantName,
       businessCategory: sessionContext.businessCategory,
       businessDescription: sessionContext.businessDescription,
@@ -346,12 +348,19 @@ export class AiOrchestrator {
         };
       }
 
-      // 11. Output Guardrail Validation (grounded strictly against accepted experience and rating)
+      // 11. Output Guardrail Validation (grounded strictly against accepted experience,
+      // rating, selected services, and verified business/location context)
       const guardrailResult = OutputValidationPipeline.validate(
         aiResult.draft,
         sanitizedExperience,
         input.rating,
-        sessionContext.restrictedClaims
+        sessionContext.restrictedClaims,
+        {
+          hasWrittenFeedback,
+          services: authoritativeServiceNames,
+          businessName: sessionContext.tenantName,
+          locationName: sessionContext.locationName,
+        }
       );
 
       if (!guardrailResult.isValid) {

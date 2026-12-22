@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { canonicalizeLanguage } from './session_guard.js';
 
 export interface FingerprintPayloadInput {
-  feedback: string;
+  feedback: string | null | undefined;
   rating?: number | null;
   serviceIds?: string[];
   language?: unknown;

@@ -9,7 +9,8 @@ import {
 } from './third_party_allegation_guard.js';
 
 export interface FeedbackPreparationInput {
-  feedback: string | undefined;
+  /** Null, undefined, empty, or whitespace-only means no written feedback was supplied. */
+  feedback: string | null | undefined;
   /** Canonicalized explicit request language, or undefined when omitted. */
   requestedLanguage?: string;
   /** Stored tenant preference used when the request language is omitted. */
@@ -19,8 +20,14 @@ export interface FeedbackPreparationInput {
 
 export interface PreparedFeedback {
   effectiveLanguage: string;
-  acceptedExperience: string;
-  sanitizedExperience: string;
+  /**
+   * Null when the customer supplied no written feedback. Callers must treat this
+   * as an explicit no-feedback state rather than inserting placeholder text.
+   */
+  writtenFeedback: {
+    acceptedExperience: string;
+    sanitizedExperience: string;
+  } | null;
 }
 
 export type FeedbackPreparationResult =
@@ -43,8 +50,10 @@ export function resolveEffectiveFeedbackLanguage(
  * Shared in-memory feedback preparation pipeline used by both idempotency replay
  * eligibility and normal draft generation.
  *
- * Pipeline (order preserved from normal generation):
- * 1. Raw substantive-content check
+ * Pipeline:
+ * 0. Null/omitted/empty/whitespace-only feedback returns an explicit ready
+ *    no-written-feedback state.
+ * 1. Raw substantive-content check for non-empty feedback
  * 2. Deterministic instruction sanitization
  * 3. Third-party allegation guard
  * 4. Language-aware meaningful-input validation
@@ -54,18 +63,31 @@ export function resolveEffectiveFeedbackLanguage(
 export function prepareFeedbackForGeneration(
   input: FeedbackPreparationInput
 ): FeedbackPreparationResult {
+  const effectiveLanguage = resolveEffectiveFeedbackLanguage(
+    input.requestedLanguage,
+    input.tenantPreferredLanguage
+  );
+
   const rawFeedback = (input.feedback ?? '').trim();
-  if (rawFeedback.length === 0 || !hasSubstantiveFeedbackContent(rawFeedback)) {
+  if (rawFeedback.length === 0) {
+    // Written feedback is optional. Preserve an explicit no-feedback state so
+    // callers can generate from rating, services, and verified business context
+    // without injecting placeholder feedback text.
+    return {
+      outcome: 'ready',
+      feedback: {
+        effectiveLanguage,
+        writtenFeedback: null,
+      },
+    };
+  }
+
+  if (!hasSubstantiveFeedbackContent(rawFeedback)) {
     return {
       outcome: 'insufficient_context',
       reasonCode: 'NON_SUBSTANTIVE_INPUT',
     };
   }
-
-  const effectiveLanguage = resolveEffectiveFeedbackLanguage(
-    input.requestedLanguage,
-    input.tenantPreferredLanguage
-  );
 
   const sanitizationResult = DeterministicInstructionSanitizer.sanitize(
     rawFeedback,
@@ -129,8 +151,10 @@ export function prepareFeedbackForGeneration(
     outcome: 'ready',
     feedback: {
       effectiveLanguage,
-      acceptedExperience,
-      sanitizedExperience,
+      writtenFeedback: {
+        acceptedExperience,
+        sanitizedExperience,
+      },
     },
   };
 }
