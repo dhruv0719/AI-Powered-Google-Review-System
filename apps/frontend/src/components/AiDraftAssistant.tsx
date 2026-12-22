@@ -244,8 +244,11 @@ export function AiDraftAssistant({
       setAuthoritativeQuota(res.generationsRemaining);
 
       if (res.status === 'insufficient_context' || !res.draft) {
+        const hasWrittenFeedback = (feedbackText || '').trim().length > 0;
         setInsufficientContextNotice(
-          'To help the AI assistant write a helpful review, please add a bit more detail about your experience (e.g., what you ordered or which service you received).'
+          hasWrittenFeedback
+            ? 'To help the AI assistant write a helpful review, please add a bit more detail about your actual experience, or try rephrasing your comments.'
+            : 'We could not generate a draft from your rating and selected services. Please try again, or add a few words about your experience.'
         );
         setActiveDraft(null);
         onDraftChange?.(null);
@@ -637,7 +640,7 @@ export function AiDraftAssistant({
             }}
             aria-hidden="true"
           />
-          <span>Polishing your feedback into a review draft...</span>
+          <span>Preparing your review draft...</span>
         </div>
       )}
 

@@ -61,6 +61,13 @@ export function CustomerReviewFlow({
     setAvailableServices(services);
   }, [services]);
 
+  // The backend selection limit is a maximum, not the number of services this
+  // location actually offers. Never display a limit higher than what is available.
+  const maxSelectableServices = Math.min(
+    AiAssistantConstants.MAX_SELECTED_SERVICES,
+    availableServices.length
+  );
+
   // Session promise ref to prevent duplicate/concurrent session requests
   const sessionPromiseRef = useRef<Promise<unknown> | null>(null);
   const sessionFailedRef = useRef(false);
@@ -110,9 +117,9 @@ export function CustomerReviewFlow({
     sessionFailedRef.current = false;
     ensureSession();
     setSelectedServiceIds((prev) => {
-      if (!prev.includes(serviceId) && prev.length >= AiAssistantConstants.MAX_SELECTED_SERVICES) {
+      if (!prev.includes(serviceId) && prev.length >= maxSelectableServices) {
         setServiceSelectionNotice(
-          `You can select up to ${AiAssistantConstants.MAX_SELECTED_SERVICES} services.`
+          `You can select up to ${maxSelectableServices} services.`
         );
         return prev;
       }
@@ -172,7 +179,7 @@ export function CustomerReviewFlow({
           Share your experience
         </h2>
         <p style={{ margin: 0, fontSize: '14px', color: '#3E4948', lineHeight: 1.45 }}>
-          Tell us about your experience.
+          Rate your visit and choose the services you used. Written feedback is optional.
         </p>
       </div>
 
@@ -199,6 +206,7 @@ export function CustomerReviewFlow({
           }}
           role="radiogroup"
           aria-label="How was your overall experience?"
+          aria-required="true"
         >
           {EMOJI_RATINGS.map((item) => {
             const isSelected = rating === item.value;
@@ -285,9 +293,10 @@ export function CustomerReviewFlow({
 
       {/* Section D: Services selection — COMPULSORY */}
       {availableServices.length > 0 && (
-        <div>
+        <div role="group" aria-labelledby="services-question-label" aria-required="true">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
             <label
+              id="services-question-label"
               style={{
                 fontSize: '14px',
                 fontWeight: 600,
@@ -296,10 +305,13 @@ export function CustomerReviewFlow({
             >
               Which services did you use? <span style={{ color: '#dc2626' }} aria-hidden="true">*</span>
             </label>
-            <span style={{ fontSize: '12px', color: serviceSelectionNotice ? '#B91C1C' : '#707978' }}>
+            <span
+              data-testid="service-selection-hint"
+              style={{ fontSize: '12px', color: serviceSelectionNotice ? '#B91C1C' : '#707978' }}
+            >
               {serviceSelectionNotice
                 ? serviceSelectionNotice
-                : `Select 1–${AiAssistantConstants.MAX_SELECTED_SERVICES}`}
+                : `Select up to ${maxSelectableServices}`}
             </span>
           </div>
 
@@ -366,7 +378,8 @@ export function CustomerReviewFlow({
           Tell us about your experience (optional)
         </label>
         <p style={{ margin: '0 0 8px 0', fontSize: '13px', color: '#707978' }}>
-          Share a few words about your experience, or let AI write your review using your rating and selected services.
+          Written feedback is optional. Share a few words about your experience, or let AI write
+          your review using your rating and selected services.
         </p>
 
         <textarea

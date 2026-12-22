@@ -40,9 +40,14 @@ describe('CustomerReviewFlow Component (Unified Review Journey)', () => {
 
     // Section B: Heading & Subtitle
     expect(screen.getByTestId('share-experience-heading')).toHaveTextContent('Share your experience');
-    expect(screen.getByText('Tell us about your experience.')).toBeInTheDocument();
+    expect(
+      screen.getByText('Rate your visit and choose the services you used. Written feedback is optional.')
+    ).toBeInTheDocument();
 
     // Section C: 5 Emoji Ratings
+    expect(
+      screen.getByRole('radiogroup', { name: 'How was your overall experience?' })
+    ).toHaveAttribute('aria-required', 'true');
     expect(screen.getByTestId('star-1')).toBeInTheDocument();
     expect(screen.getByTestId('star-5')).toBeInTheDocument();
     expect(screen.getByText('😡')).toBeInTheDocument();
@@ -54,11 +59,17 @@ describe('CustomerReviewFlow Component (Unified Review Journey)', () => {
     expect(screen.getByText('Excellent')).toBeInTheDocument();
 
     // Section D: Services list (Compulsory)
+    expect(screen.getByRole('group', { name: /Which services did you use\?/i })).toHaveAttribute(
+      'aria-required',
+      'true'
+    );
     expect(screen.getByText(/Which services did you use\?/i)).toBeInTheDocument();
+    expect(screen.getByTestId('service-selection-hint')).toHaveTextContent('Select up to 2');
     expect(screen.getByText('Ceramic Coating')).toBeInTheDocument();
     expect(screen.getByText('PPF Installation')).toBeInTheDocument();
 
     // Section E: Customer comments & character counter
+    expect(screen.getByText('Tell us about your experience (optional)')).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/Tell us about your experience/i)).toBeInTheDocument();
     expect(screen.getByTestId('feedback-text-counter')).toHaveTextContent('0/1000 characters');
 
@@ -145,6 +156,24 @@ describe('CustomerReviewFlow Component (Unified Review Journey)', () => {
       'false'
     );
     expect(screen.getByText('You can select up to 20 services.')).toBeInTheDocument();
+  });
+
+  it('4c. should show the available-service count in the selection hint instead of the global maximum', () => {
+    vi.spyOn(publicApi, 'createPublicSession').mockResolvedValue({
+      expiresAt: new Date().toISOString(),
+    });
+
+    const services = Array.from({ length: 8 }, (_, index) => ({
+      id: `srv_${index + 1}`,
+      name: `Service ${index + 1}`,
+    }));
+
+    render(<CustomerReviewFlow {...defaultProps} services={services} />);
+
+    expect(screen.getByTestId('service-selection-hint')).toHaveTextContent('Select up to 8');
+    expect(screen.queryByText(/Select 1[–-]20/)).not.toBeInTheDocument();
+    expect(screen.getByText('Service 8')).toBeInTheDocument();
+    expect(screen.queryByText('Service 9')).not.toBeInTheDocument();
   });
 
   it('5. should deduplicate concurrent user interactions to a single session creation request', async () => {
@@ -269,6 +298,42 @@ describe('CustomerReviewFlow Component (Unified Review Journey)', () => {
 
     // Unconditional standalone Google CTA is hidden when an active draft is ready to post
     expect(screen.queryByTestId('google-review-cta')).not.toBeInTheDocument();
+  });
+
+  it('8b. should allow AI polish with rating and selected service only and send empty optional feedback', async () => {
+    vi.spyOn(publicApi, 'createPublicSession').mockResolvedValue({
+      expiresAt: new Date().toISOString(),
+    });
+    const aiSpy = vi.spyOn(publicApi, 'generateAiDraft').mockResolvedValue({
+      status: 'generated',
+      draft: 'I had a great experience with the Ceramic Coating service.',
+      generationsRemaining: 2,
+      isReplay: false,
+    });
+
+    render(<CustomerReviewFlow {...defaultProps} />);
+
+    fireEvent.click(screen.getByTestId('star-5'));
+    fireEvent.click(screen.getByText('Ceramic Coating'));
+
+    expect(screen.queryByTestId('ai-service-validation-error')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /polish with ai/i }));
+
+    await waitFor(() => {
+      expect(aiSpy).toHaveBeenCalledWith(
+        'q_campaignCode12345678',
+        expect.objectContaining({
+          feedback: '',
+          rating: 5,
+          serviceIds: ['srv_1'],
+        })
+      );
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ai-draft-card')).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('ai-insufficient-context')).not.toBeInTheDocument();
   });
 
   it('9. should support backward compatibility when imported as PrivateFeedbackForm', () => {

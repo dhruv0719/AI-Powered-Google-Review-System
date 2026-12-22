@@ -48,11 +48,11 @@ describe('AiDraftAssistant Component', () => {
     expect(apiSpy).not.toHaveBeenCalled();
   });
 
-  it('1b. should enable Polish button with empty feedback and show insufficient_context guidance without a draft', async () => {
+  it('1b. should enable Polish button with empty feedback and generate a draft from rating and selected services', async () => {
     const mockResponse = {
-      status: 'insufficient_context' as const,
-      draft: null,
-      generationsRemaining: 3,
+      status: 'generated' as const,
+      draft: 'I had a great overall experience with their Ceramic Coating and PPF services.',
+      generationsRemaining: 2,
       isReplay: false,
     };
     const apiSpy = vi.spyOn(publicApi, 'generateAiDraft').mockResolvedValue(mockResponse);
@@ -74,12 +74,11 @@ describe('AiDraftAssistant Component', () => {
       );
     });
     await waitFor(() => {
-      expect(screen.getByTestId('ai-insufficient-context')).toHaveTextContent(
-        'To help the AI assistant write a helpful review, please add a bit more detail'
-      );
+      expect(screen.getByTestId('ai-draft-card')).toBeInTheDocument();
     });
-    expect(screen.queryByTestId('ai-draft-card')).not.toBeInTheDocument();
-    expect(screen.getByTestId('ai-quota-indicator')).toHaveTextContent('3 drafts remaining');
+    expect(screen.getByTestId('ai-draft-text')).toHaveValue(mockResponse.draft);
+    expect(screen.queryByTestId('ai-insufficient-context')).not.toBeInTheDocument();
+    expect(screen.getByTestId('ai-quota-indicator')).toHaveTextContent('2 drafts remaining');
   });
 
   it('1c. should enable Polish button and generate review with short comments (< 10 graphemes)', async () => {
@@ -184,7 +183,7 @@ describe('AiDraftAssistant Component', () => {
 
     expect(onGeneratingChange).toHaveBeenCalledWith(true);
     expect(screen.getByTestId('ai-generating-indicator')).toHaveTextContent(
-      'Polishing your feedback into a review draft...'
+      'Preparing your review draft...'
     );
     expect(button).toBeDisabled();
 
@@ -222,11 +221,32 @@ describe('AiDraftAssistant Component', () => {
     });
 
     expect(screen.getByTestId('ai-insufficient-context')).toHaveTextContent(
-      'To help the AI assistant write a helpful review, please add a bit more detail'
+      'To help the AI assistant write a helpful review, please add a bit more detail about your actual experience, or try rephrasing your comments.'
     );
     // Draft card should not be shown
     expect(screen.queryByTestId('ai-draft-card')).not.toBeInTheDocument();
     // Quota remains 3
+    expect(screen.getByTestId('ai-quota-indicator')).toHaveTextContent('3 drafts remaining');
+  });
+
+  it('4b. should show no-feedback-specific guidance when backend returns insufficient_context for empty feedback', async () => {
+    vi.spyOn(publicApi, 'generateAiDraft').mockResolvedValue({
+      status: 'insufficient_context',
+      draft: null,
+      generationsRemaining: 3,
+      isReplay: false,
+    });
+
+    render(<AiDraftAssistant {...defaultProps} feedbackText="" />);
+
+    fireEvent.click(screen.getByRole('button', { name: /polish with ai/i }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('ai-insufficient-context')).toHaveTextContent(
+        'We could not generate a draft from your rating and selected services. Please try again, or add a few words about your experience.'
+      );
+    });
+    expect(screen.queryByTestId('ai-draft-card')).not.toBeInTheDocument();
     expect(screen.getByTestId('ai-quota-indicator')).toHaveTextContent('3 drafts remaining');
   });
 
