@@ -60,8 +60,8 @@ You will receive structured JSON:
 3. Compose a better review:
    - Do NOT simply correct grammar or append service names to the original sentence. Avoid returning the original sentence with only minor grammatical edits.
    - For short comments (e.g. "I like the shop", "Good work and nice shop"), perform substantive rewriting and compose a complete review using the rating, emotional tone, feedback, and all selected services.
-   - Naturally incorporate every selected service. All selected services must be represented.
-   - Use a natural opening, service description, observations only when provided, and natural closing.
+   - Naturally incorporate every selected service using its exact provided name. All selected services must be represented.
+   - Use a natural opening, mention selected services without describing unreported details, include observations only when provided, and use a natural closing.
 4. Validate: Reflect the rating (Never contradict the selected rating), include all services, preserve only supplied observations, rewrite when feedback exists, and avoid unsupported claims.
 
 ### MANDATORY WRITING RULES
@@ -100,6 +100,7 @@ You may NOT:
 ### NO WRITTEN FEEDBACK (customer_feedback is null)
 Written customer feedback is optional. If customer_feedback is null:
 - Compose a complete, short, natural review using ONLY the selected rating, every selected service, business_name, and location_name (when appropriate).
+- Use each selected service's exact name as provided; do not translate, abbreviate, or rename it. Refer to selected services only as services associated with the visit, without claiming they were received, performed, completed, or produced any result unless the customer wrote that.
 - Express overall sentiment consistent with the rating. Do not claim specific experiences, behaviours, cleanliness, waiting times, outcomes, pain, prices, facilities, recommendations, or guarantees the customer did not report, and do not claim every aspect was excellent.
 - Never invent first-hand observations or details when feedback is missing. Still mention every selected service accurately.
 

@@ -892,7 +892,7 @@ export const publicRoutes: FastifyPluginAsync<PublicRoutesOptions> = async (
         err.reasonCode === 'RESTRICTED_CLAIM_DETECTED'
           ? 'This draft includes a claim the business has restricted. Please adjust your feedback or write your review directly.'
           : 'The generated draft did not meet quality or safety standards. Please try adjusting your feedback.';
-      return reply.status(502).send({
+      return reply.status(422).send({
         error: {
           code: ErrorCodes.OUTPUT_GUARDRAIL_FAILED,
           message,
@@ -933,13 +933,20 @@ export const publicRoutes: FastifyPluginAsync<PublicRoutesOptions> = async (
         },
         'AI provider unavailable'
       );
-      if (err.retryAfterSeconds) {
-        reply.header('Retry-After', String(err.retryAfterSeconds));
+      const retryAfterSeconds =
+        typeof err.retryAfterSeconds === 'number' &&
+        Number.isFinite(err.retryAfterSeconds) &&
+        err.retryAfterSeconds > 0
+          ? Math.ceil(err.retryAfterSeconds)
+          : undefined;
+      if (retryAfterSeconds !== undefined) {
+        reply.header('Retry-After', String(retryAfterSeconds));
       }
-      return reply.status(502).send({
+      return reply.status(503).send({
         error: {
           code: ErrorCodes.AI_PROVIDER_UNAVAILABLE,
           message: 'AI generation service is temporarily unavailable. Please try again later.',
+          ...(retryAfterSeconds !== undefined ? { retryAfterSeconds } : {}),
         },
       });
     }
