@@ -119,7 +119,7 @@ describe('Phase 5: Durable AI Quota Reservation Crash Recovery, Public QR Harden
         await barrier;
         return {
           status: 'generated',
-          draft: 'Thorough full service experience with responsive staff members.',
+          draft: 'Thorough full service experience.',
         };
       },
     });
@@ -350,7 +350,7 @@ describe('Phase 5: Durable AI Quota Reservation Crash Recovery, Public QR Harden
         }
         return {
           status: 'generated',
-          draft: 'Polite staff and smooth turnaround experience.',
+          draft: 'Polite staff.',
         };
       },
     });

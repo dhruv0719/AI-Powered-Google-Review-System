@@ -895,7 +895,7 @@ describe('Phase 3: Operator-Only /api/v1/admin/* API Integration & Security Suit
         await barrier;
         return {
           status: 'generated',
-          draft: 'The deep clean service was thorough and the studio team took great care.',
+          draft: 'The deep clean service was thorough.',
           tokenUsage: { promptTokens: 40, completionTokens: 20, totalTokens: 60 },
         };
       },
@@ -949,7 +949,7 @@ describe('Phase 3: Operator-Only /api/v1/admin/* API Integration & Security Suit
         }
         return {
           status: 'generated',
-          draft: 'Smooth booking and thorough studio cleaning experience.',
+          draft: 'Smooth booking and cleaning experience.',
         };
       },
     };

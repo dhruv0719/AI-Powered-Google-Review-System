@@ -216,7 +216,7 @@ describe('Phase 6: Full Migration/Rollback (0000-0007), Brand-New Month Quota Ra
         await new Promise((r) => setTimeout(r, 30));
         return {
           status: 'generated',
-          draft: 'Attentive styling work and welcoming atmosphere.',
+          draft: 'Attentive styling work.',
         };
       },
     });
