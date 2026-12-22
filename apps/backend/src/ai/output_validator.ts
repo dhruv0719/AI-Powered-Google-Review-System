@@ -1,6 +1,11 @@
 import { AiAssistantConstants, MAX_DRAFT_LENGTH, OutputValidationResult } from './types.js';
 import { normalizeIndicNumerals } from './pii_redactor.js';
 import { containsRestrictedClaim } from './restricted_claims.js';
+import {
+  OutputGroundingContext,
+  findMissingSelectedService,
+  findUnsupportedClaim,
+} from './grounding_guard.js';
 
 interface NumericEntity {
   val: string;
@@ -133,7 +138,8 @@ export class OutputValidationPipeline {
     candidateDraft: string,
     sanitizedSourceText: string,
     rating?: number,
-    restrictedClaims?: string | null
+    restrictedClaims?: string | null,
+    groundingContext?: OutputGroundingContext
   ): OutputValidationResult {
     const draft = candidateDraft.trim();
 
@@ -202,8 +208,17 @@ export class OutputValidationPipeline {
       };
     }
 
-    // 7. Numeric and Unit Grounding
-    const sourceEntities = this.extractNumericEntities(sanitizedSourceText);
+    // 7. Numeric and Unit Grounding. Business, location, and selected-service names
+    // are grounded structured context, so numbers within those names are allowed.
+    const numericSourceText = [
+      sanitizedSourceText,
+      groundingContext?.businessName ?? '',
+      groundingContext?.locationName ?? '',
+      ...(groundingContext?.services ?? []),
+    ]
+      .filter((part) => typeof part === 'string' && part.trim().length > 0)
+      .join(' ');
+    const sourceEntities = this.extractNumericEntities(numericSourceText);
     const draftEntities = this.extractNumericEntities(draft);
 
     for (const draftEnt of draftEntities) {
@@ -262,6 +277,29 @@ export class OutputValidationPipeline {
             message: 'Draft dropped explicit negation present in feedback',
           };
         }
+      }
+    }
+
+    // 8. Deterministic factual grounding against customer-supplied evidence
+    if (groundingContext) {
+      if (!groundingContext.hasWrittenFeedback) {
+        const missingService = findMissingSelectedService(draft, groundingContext.services);
+        if (missingService) {
+          return {
+            isValid: false,
+            reasonCode: 'MISSING_SELECTED_SERVICE',
+            message: `Draft does not reflect selected service: ${missingService}`,
+          };
+        }
+      }
+
+      const unsupportedClaim = findUnsupportedClaim(draft, sanitizedSourceText, groundingContext);
+      if (unsupportedClaim) {
+        return {
+          isValid: false,
+          reasonCode: 'UNSUPPORTED_CLAIM_DETECTED',
+          message: `Draft introduces an unsupported ${unsupportedClaim.category} claim`,
+        };
       }
     }
 
